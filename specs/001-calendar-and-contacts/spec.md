@@ -298,8 +298,8 @@ Settings shows, with what the person can do there.
 
 | Contract | Owned / consumed | Version | Spec location |
 |---|---|---|---|
-| Store access: the address on the device, how a session's client gets its credentials, the on-this-device collections, change notification | owned | 1, draft | this spec FR-001–FR-013; exact names in the README once built |
-| The account service: the account list, the connection flow's states and inputs (FR-030–FR-039), status (FR-050–FR-051), Sync now, pause, resume, remove, the defaults, bringing back a replaced version, import | owned | 1, draft | this spec; consumed by Settings (GlassineOS/shell spec 014) and GlassineOS/planner spec 002 (status only); apps read the list and status only |
+| Store access: the address on the device, how a session's client gets its credentials, the on-this-device collections, change notification | owned | 1, draft | this spec FR-001–FR-013; exact names in the README once built; consumed by every client, the planner's spec 002 among them |
+| The account service: the account list, the connection flow's states and inputs (FR-030–FR-039), status (FR-050–FR-051), Sync now, pause, resume, remove, the defaults, bringing back a replaced version, import | owned | 1, draft | this spec; consumed by Settings (GlassineOS/shell spec 014); apps read the list and status only |
 | iCalendar (RFC 5545), vCard (RFC 6350) | consumed | — | — |
 | CalDAV (RFC 4791), CardDAV (RFC 6352), WebDAV collection sync (RFC 6578), service discovery (RFC 6764) | consumed | — | — |
 | Nextcloud's sign-in for apps (Login Flow v2) | consumed | v2 | Nextcloud's developer documentation |
