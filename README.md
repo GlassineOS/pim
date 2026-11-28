@@ -156,6 +156,8 @@ What the Settings check is, and isn't, on a session bus that is the person's alo
   `sitecustomize`, `LD_PRELOAD`, a debugger), or change `accounts.json` and the secret
   storage itself. The bus policy can't do better: on a session bus it tells users apart, not
   programs.
+- Settings left running across an update of Python is refused until it starts again: the
+  interpreter it runs is no longer the installed file.
 - The process the bus names is the one that connected; if it ended and its number went to
   another process before the first call was checked, that process is the one looked at.
 - `GLASSINE_PIM_SETTINGS` (programs, split by `:`), in the account service's environment,
