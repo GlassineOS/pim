@@ -60,9 +60,10 @@ class Person:
             Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
         self.log = open(os.path.join(tmp, "daemon.log"), "ab")
 
-    def start(self):
-        self.proc = subprocess.Popen([sys.executable, "-m", "glassine_pim.daemon"], env=self.env,
-                                     stdout=self.log, stderr=self.log)
+    def start(self, prefix=None):
+        # a session of its own, so stop() reaches the daemon under a wrapper (strace) too
+        self.proc = subprocess.Popen((prefix or []) + [sys.executable, "-m", "glassine_pim.daemon"], env=self.env,
+                                     stdout=self.log, stderr=self.log, start_new_session=True)
         self.wait_name()
         return self
 
@@ -85,11 +86,15 @@ class Person:
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            import signal
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
+                os.killpg(self.proc.pid, signal.SIGKILL)
                 self.proc.wait()
         self.proc = None
         # the name is released with the process; wait so a restart can own it

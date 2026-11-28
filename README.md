@@ -15,7 +15,7 @@ which the packaging provides with gnome-keyring's secrets component.
 
 The first spec is
 [`specs/001-calendar-and-contacts`](specs/001-calendar-and-contacts/spec.md). Settings'
-accounts page is GlassineOS/shell spec 014. Built so far: the store and its EDS sources.
+accounts page is GlassineOS/shell spec 014. Built: the store, its EDS sources, the account service and the sync.
 
 ## How it is built
 
@@ -23,6 +23,7 @@ accounts page is GlassineOS/shell spec 014. Built so far: the store and its EDS 
 |---|---|
 | `glassine-pim` | the account service, one per person's session, on the session bus as `org.glassine.Pim1` (D-Bus activatable). It holds the store's socket and starts the store when the first client connects. |
 | `glassine-pim-store` (`python3 -m glassine_pim.store.worker`) | the store: [Radicale](https://radicale.org) embedded, listening on `127.0.0.1` only, ending itself after 5 minutes without a client |
+| `glassine-pim-sync` (`python3 -m glassine_pim.sync.engine`) | one sync run of one account: [pimsync](https://pimsync.whynothugo.nl) does the syncing; this program reaches the store and the server for it, resolves its conflicts and reports one result |
 
 The store keeps the text a client uploaded, byte for byte: Radicale's own serializer would
 change or refuse some app-only (`X-`) properties (`test/test_store.py` shows which).
@@ -46,6 +47,40 @@ An `X-` value is TEXT unless the property says otherwise (RFC 5545 3.8.8.2): a b
 `,` in it is not valid, and EDS writes it escaped (`neaten=on\;autograph=off`) when it edits
 the item. The value it means is the same; apps that want their lines byte for byte write
 valid TEXT.
+
+### Syncing
+
+pimsync syncs each linked collection with its counterpart on the server (one pair each,
+the store on one side). It reaches both sides through unix sockets the sync run serves
+(pimsync's `socket` directive): the run adds the sign-in, does the TLS (the system's trust, or
+the one certificate the person trusted for the account), and sees every answer. So the
+secret is never in pimsync's configuration, and a refused sign-in, a changed certificate, a
+server that can't be reached or isn't a calendar server (a captive portal), and each entry
+the server refused, with why, become the account's status.
+
+- **When:** a change made here goes out within a minute (20 s after the last change, at
+  most 60 s after the first); the server's changes come in every 15 minutes, when the
+  network comes up (NetworkManager), when the device wakes (the boot clock jumped against the
+  monotonic one), on Sync now and on resume. Nothing wakes a sleeping device.
+- **Waiting changes:** every change a client makes to a linked collection is written to a
+  list in `$XDG_STATE_HOME/glassine-pim/waiting/` before anything is sent, so nothing waits
+  only in memory; a change leaves the list after a run that sent it.
+- **Conflicts:** an item changed here and on the server: the version changed later wins as a
+  whole item (the times each side recorded, then the item's own `LAST-MODIFIED`, `DTSTAMP`
+  or `REV`; a tie goes to this device). The other is kept for 30 days as a replaced version
+  (`$XDG_DATA_HOME/glassine-pim/versions/`), which Settings can bring back. A changed
+  collection property (a name, a colour) takes the server's.
+- **Emptied collections:** a collection emptied here empties the server's only when the
+  waiting list shows the person deleted its entries; one emptied on the server is emptied
+  here after its items were kept as replaced versions.
+- **App data:** when the server gives back an item without the `X-` properties this device
+  wrote, the store keeps the device's and the account says the server doesn't keep app data.
+- **Removed and renamed on the server:** a removed collection stays here, unlinked, with a
+  note; a renamed one is renamed here.
+
+The person's secrets are in the Secret Service (schema `org.glassine.Pim1.Account`,
+attribute `account`); the account list (`$XDG_STATE_HOME/glassine-pim/accounts.json`) holds
+none.
 
 The session starts the account service with `glassine-pim` (so the store's port is
 listening before the first client); anything that calls it on the bus starts it too.
@@ -74,6 +109,39 @@ listening before the first client); anything that calls it on the bus starts it 
 The on-this-device collections are `/me/calendar/` (events, to-dos, journal entries) and
 `/me/contacts/`; they can be renamed, not removed. A read-only collection refuses writes and
 says so in `current-user-privilege-set`.
+
+### Accounts (`org.glassine.Pim1.Accounts`, Settings and every app)
+
+Any app may read: `ListAccounts()`, `GetAccount(id)`, the signals `AccountsChanged()` and
+`StatusChanged(id, status)` (at most every 5 seconds per account). An account has `id`,
+`kind`, `name`, `server`, `host`, `user`, `paused`, `collections` (its local hrefs),
+`remote_collections` and `status`. A status has `state` (`syncing`, `synced`, `waiting`,
+`unreachable`, `sign-in`, `certificate`, `conflict`, `not-kept`, `paused`), `words` (the
+line to show, such as "Synced 2 minutes ago"), `action` (what its button does), `waiting`,
+`refused`, `conflicts`, `last_sync`, `notes`, and `progress_done`/`progress_total` during a
+first sync.
+
+Settings alone changes the list: `StartFlow(kind)`, `Reconnect(id)` (sign in again, trust a
+new certificate), `Rename`, `SetPaused`, `SyncNow`, `SetDefault(kind, href)`,
+`SetCollectionEnabled(id, remote, on, keep)`, `GetRemovalInfo`, `Remove(id, keep)` (never
+touches the server), `ListReplaced`/`RestoreReplaced`, `ListRefused`, `ListWaiting`,
+`InspectImport(path)` and `Import(path, href)`. Errors are
+`org.glassine.Pim1.Error.NotFound`, `.Invalid`, `.WrongState` or `.Failed`, with a message
+in plain words.
+
+### The connection flow (`org.glassine.Pim1.Flow`)
+
+`StartFlow` returns an object for one run of the flow. `GetState()` and `StateChanged(state)`
+give its state; Settings shows it and passes on what the person did (`SubmitAddress`,
+`AcceptHost`, `TrustCertificate`, `SubmitPassword`, `Choose`, `Confirm`, `Back`, `Cancel`).
+The states are `address`, `finding`, `confirm-host`, `certificate`, `browser` (Nextcloud's
+sign-in for apps: the account service opens it in the web browser; the state carries the
+link for a code to scan), `password`, `choose`, `leaves` (what leaves the device, with the
+number of entries it would copy), `adding`, and the ends `done`, `exists`, `cancelled`,
+`failed`, `timed-out`. The state echoes what was typed (`address`, `user`) for Back; it never
+echoes a password. Leaving before `done`, or closing Settings, leaves nothing behind, and an
+app password Nextcloud granted is given back. The interface description lists each state's
+fields.
 
 ## Tests
 

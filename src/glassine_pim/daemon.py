@@ -9,7 +9,9 @@ import sys
 
 from gi.repository import Gio, GLib
 
-from . import bus, eds
+import threading
+
+from . import accounts, bus, eds, flow
 from .store.manager import Store
 
 VERSION = 1
@@ -33,6 +35,87 @@ class StoreInterface:
         return self.d.store.defaults()
 
 
+class AccountsInterface:
+    """Settings' side (shell spec 014) and every app's read side (planner spec 002)."""
+
+    def __init__(self, daemon):
+        self.d = daemon
+        self.a = daemon.accounts
+
+    def properties(self):
+        return {"Version": GLib.Variant("u", VERSION)}
+
+    def _later(self, invocation, method, value_of=lambda r: None):
+        def done(*args):
+            err = args[-1] if args else None
+            if err:
+                bus.fail(invocation, err if isinstance(err, bus.Error) else bus.Error("Failed", accounts_words(err)))
+            else:
+                bus.reply(invocation, self.d.exported["accounts"].info, method, value_of(args[0] if len(args) > 1
+                                                                                       else None))
+        return done
+
+    def ListAccounts(self, invocation=None):
+        return [bus.dictv(self.a.describe(i)) for i in self.a.ids()]
+
+    def GetAccount(self, aid, invocation=None):
+        return bus.dictv(self.a.describe(aid))
+
+    def StartFlow(self, kind, invocation=None):
+        return self.d.flows.start(kind, invocation.get_sender() if invocation else None)
+
+    def Reconnect(self, aid, invocation=None):
+        a = self.a.get(aid)
+        return self.d.flows.start(a["kind"], invocation.get_sender() if invocation else None, reconnect=aid)
+
+    def Rename(self, aid, name, invocation=None):
+        self.a.rename(aid, name)
+
+    def SetPaused(self, aid, paused, invocation=None):
+        self.a.set_paused(aid, paused)
+
+    def SyncNow(self, aid, invocation=None):
+        self.a.sync_now(aid)
+
+    def SetDefault(self, kind, href, invocation=None):
+        self.a.set_default(kind, href)
+
+    def SetCollectionEnabled(self, aid, remote, on, keep, invocation=None):
+        self.a.set_collection(aid, remote, on, keep, self._later(invocation, "SetCollectionEnabled"))
+        return bus.ASYNC
+
+    def GetRemovalInfo(self, aid, invocation=None):
+        return bus.dictv(self.a.removal_info(aid))
+
+    def Remove(self, aid, keep, invocation=None):
+        self.a.remove(aid, keep, self._later(invocation, "Remove"))
+        return bus.ASYNC
+
+    def ListReplaced(self, aid, invocation=None):
+        return [bus.dictv(r) for r in self.a.list_replaced(aid)]
+
+    def RestoreReplaced(self, aid, vid, invocation=None):
+        self.a.restore(aid, vid, self._later(invocation, "RestoreReplaced"))
+        return bus.ASYNC
+
+    def ListRefused(self, aid, invocation=None):
+        return [bus.dictv(r) for r in self.a.list_refused(aid)]
+
+    def ListWaiting(self, aid, invocation=None):
+        return [bus.dictv(r) for r in self.a.list_waiting(aid)]
+
+    def InspectImport(self, path, invocation=None):
+        return bus.dictv(self.a.inspect_import(path))
+
+    def Import(self, path, href, invocation=None):
+        self.a.import_file(path, href, self._later(invocation, "Import", lambda r: (r[0], r[1])))
+        return bus.ASYNC
+
+
+def accounts_words(err):
+    return str(err).rstrip(".") or type(err).__name__
+
+
 class Daemon:
     def __init__(self):
         self.loop = GLib.MainLoop()
@@ -44,6 +127,19 @@ class Daemon:
         self.modules = []
         if eds.installed():
             self.modules.append(eds.Eds(self))
+        self.accounts = accounts.Accounts(self)
+        self.flows = flow.Flows(self)
+
+    def run_store_job(self, job, after):
+        """job() in a thread (it talks to the store, which this loop starts); after(result,
+        error) back on the main loop."""
+        def run():
+            try:
+                res, err = job(), None
+            except Exception as e:  # noqa: BLE001 -- handed to after()
+                res, err = None, e
+            GLib.idle_add(lambda: (after(res, err), False)[1])
+        threading.Thread(target=run, daemon=True).start()
 
     def run(self):
         self.store.start()
@@ -72,6 +168,8 @@ class Daemon:
     def _bus_acquired(self, conn, name):
         self.conn = conn
         self.exported["store"] = bus.Exported(conn, bus.PATH, "org.glassine.Pim1.Store", StoreInterface(self))
+        self.exported["accounts"] = bus.Exported(conn, bus.PATH, "org.glassine.Pim1.Accounts",
+                                                 AccountsInterface(self))
         for m in self.modules:
             getattr(m, "on_bus", lambda c: None)(conn)
 

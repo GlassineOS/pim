@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 
 import radicale
 import radicale.config
@@ -76,6 +77,12 @@ class _Cached:
         return self.value
 
 
+# Both users sign in to the one principal /me/ (so discovery finds the same collections for
+# the sync engine as for every app); the rights tell them apart by the login of the request,
+# which the worker sets for the thread that serves it.
+REQUEST = threading.local()
+
+
 def make_auth(users_path):
     users = _Cached(users_path, {})
 
@@ -83,7 +90,7 @@ def make_auth(users_path):
         def _login(self, login, password):
             u = users.get().get(login)
             if login in USERS and u and hmac.compare_digest(password_hash(u["salt"], password), u["hash"]):
-                return login
+                return PRINCIPAL
             return ""
 
     return Auth
@@ -94,8 +101,9 @@ def make_rights(meta_path):
 
     class Rights(BaseRights):
         def authorization(self, user, path):
-            if user not in USERS:
+            if user != PRINCIPAL:
                 return ""
+            login = getattr(REQUEST, "login", None)
             sane = pathutils.strip_path(path)
             if not sane:
                 return "R"
@@ -106,7 +114,7 @@ def make_rights(meta_path):
                 return "RW"
             if len(parts) == 2:
                 info = meta.get().get("collections", {}).get("/%s/%s/" % (PRINCIPAL, parts[1]), {})
-                if user == "me" and info.get("read_only"):
+                if login != "sync" and info.get("read_only"):
                     return "r"      # FR-012: read-only on its server, read-only here
                 return "rw"
             return ""
