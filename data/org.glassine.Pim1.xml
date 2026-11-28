@@ -1,0 +1,41 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!-- SPDX-License-Identifier: GPL-2.0-or-later
+     GlassineOS/pim: the person's calendar and contacts store and its outside services.
+     Session bus name org.glassine.Pim1, object /org/glassine/Pim1 (D-Bus activatable).
+     Contract version 1 (draft); README "Interfaces" describes each member. -->
+<node>
+  <!-- Store access, for every client (pim spec 001 FR-001-FR-013). -->
+  <interface name="org.glassine.Pim1.Store">
+    <property name="Version" type="u" access="read"/>
+    <!-- The store's address (the person's principal, http://127.0.0.1:PORT/me/) and the
+         clients' credentials. Calling it starts the account service if it isn't running;
+         the store itself starts on the first connection. -->
+    <method name="GetAccess">
+      <arg name="url" type="s" direction="out"/>
+      <arg name="user" type="s" direction="out"/>
+      <arg name="password" type="s" direction="out"/>
+    </method>
+    <!-- Every collection: href, url, type (calendar|addressbook), name, kinds (event, todo,
+         journal, contact), read_only, account ("" = on this device), on_this_device (the
+         collection that always exists), count, color (when set). -->
+    <method name="ListCollections">
+      <arg name="collections" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- Kind (event|todo|journal|contact) -> href of the collection new items go to. -->
+    <method name="GetDefaults">
+      <arg name="defaults" type="a{ss}" direction="out"/>
+    </method>
+    <!-- One change as the store accepted it: collection href, item href ("" for the
+         collection itself), what (put|delete|move|props|created). -->
+    <signal name="Changed">
+      <arg name="collection" type="s"/>
+      <arg name="item" type="s"/>
+      <arg name="what" type="s"/>
+    </signal>
+    <signal name="CollectionsChanged"/>
+    <signal name="DefaultsChanged">
+      <arg name="defaults" type="a{ss}"/>
+    </signal>
+  </interface>
+</node>

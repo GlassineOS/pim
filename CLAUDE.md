@@ -1,7 +1,12 @@
 # CLAUDE.md — GlassineOS/pim
 
-The person's calendar and contacts backend (see `README.md`). Nothing built yet; the first
-spec is `specs/001-calendar-and-contacts/`.
+The person's calendar and contacts backend (see `README.md`), from spec
+`specs/001-calendar-and-contacts/`. Python 3 with GLib (Gio D-Bus, libsecret); the store's
+server is Radicale and the sync engine pimsync, both from Alpine.
+
+- Tests: `make check-container` (alpine:3.24, what CI runs). Every change runs them.
+- The D-Bus contract is `data/org.glassine.Pim1.xml` plus README "Interfaces"; change both
+  together, and a breaking change only with a new major version.
 
 - **Multi-device:** no device names in generic code. What differs per device comes from
   per-device config.
