@@ -9,3 +9,7 @@ py3-pytest
 iproute2
 strace
 evolution-data-server
+pimsync
+py3-dnspython
+openssl
+dnsmasq

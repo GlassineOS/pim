@@ -38,4 +38,157 @@
       <arg name="defaults" type="a{ss}"/>
     </signal>
   </interface>
+  <!-- The account list and what Settings does with it (FR-020-FR-060). Any app of the person
+       may read the list and the status; Settings alone changes them (GlassineOS/shell spec 014).
+       An account (a{sv}): id, kind (nextcloud|other), name, server, host, user, paused,
+       collections (local hrefs), remote_collections (remote, type, name, kinds, read_only,
+       color, linked), status. A status (a{sv}): state (syncing|synced|waiting|unreachable|
+       sign-in|certificate|conflict|not-kept|paused), words (the line Settings shows), action
+       (sync-now|sign-in|trust|resume|show-versions|show-refused|""), waiting, refused,
+       conflicts, last_sync (unix time, 0 = never), notes (as), progress_done and progress_total
+       while a first sync runs. Methods fail with org.glassine.Pim1.Error.NotFound, .Invalid,
+       .WrongState or .Failed, the message in plain words. -->
+  <interface name="org.glassine.Pim1.Accounts">
+    <property name="Version" type="u" access="read"/>
+    <method name="ListAccounts">
+      <arg name="accounts" type="aa{sv}" direction="out"/>
+    </method>
+    <method name="GetAccount">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="account" type="a{sv}" direction="out"/>
+    </method>
+    <!-- A new connection flow (kind nextcloud|other); the object is org.glassine.Pim1.Flow.
+         The flow ends (Cancel) when the caller leaves the bus. -->
+    <method name="StartFlow">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="flow" type="o" direction="out"/>
+    </method>
+    <!-- A flow for an existing account whose status asks to sign in again or to trust a new
+         certificate; it ends in "done" with the account syncing again. -->
+    <method name="Reconnect">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="flow" type="o" direction="out"/>
+    </method>
+    <method name="Rename">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+    </method>
+    <method name="SetPaused">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="paused" type="b" direction="in"/>
+    </method>
+    <method name="SyncNow">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <!-- kind (event|todo|journal|contact), the href of a collection that takes it. -->
+    <method name="SetDefault">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="href" type="s" direction="in"/>
+    </method>
+    <!-- Turn one of the account's remote collections on or off; off with keep=true keeps its
+         items on this device as a collection of their own. -->
+    <method name="SetCollectionEnabled">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="remote" type="s" direction="in"/>
+      <arg name="on" type="b" direction="in"/>
+      <arg name="keep" type="b" direction="in"/>
+    </method>
+    <!-- waiting (changes not sent yet), collections. -->
+    <method name="GetRemovalInfo">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="info" type="a{sv}" direction="out"/>
+    </method>
+    <!-- Remove from this device only (the server is never touched); keep=true keeps the
+         items as on-this-device collections, without the link. -->
+    <method name="Remove">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="keep" type="b" direction="in"/>
+    </method>
+    <!-- Replaced versions kept 30 days: id, uid, collection, side (device|server, the side
+         whose version it was), saved, title, reason, text. -->
+    <method name="ListReplaced">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="versions" type="aa{sv}" direction="out"/>
+    </method>
+    <method name="RestoreReplaced">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="version" type="s" direction="in"/>
+    </method>
+    <!-- Entries the server didn't accept: title, uid, reason (too-large|storage-full|
+         kind-not-accepted|not-valid|refused), words, collection, collection_name. -->
+    <method name="ListRefused">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="entries" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- Changes waiting to be sent: collection, item, time. -->
+    <method name="ListWaiting">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="changes" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- What an .ics or .vcf file holds, before Import: kinds (as), count. -->
+    <method name="InspectImport">
+      <arg name="path" type="s" direction="in"/>
+      <arg name="info" type="a{sv}" direction="out"/>
+    </method>
+    <!-- Add a file's entries to a collection; one already there (same UID) is left as it is. -->
+    <method name="Import">
+      <arg name="path" type="s" direction="in"/>
+      <arg name="href" type="s" direction="in"/>
+      <arg name="added" type="x" direction="out"/>
+      <arg name="existing" type="x" direction="out"/>
+    </method>
+    <signal name="AccountsChanged"/>
+    <!-- At most every 5 seconds per account while it changes (FR-051). -->
+    <signal name="StatusChanged">
+      <arg name="id" type="s"/>
+      <arg name="status" type="a{sv}"/>
+    </signal>
+  </interface>
+
+  <!-- One run of the connection flow, at /org/glassine/Pim1/Flow/N (FR-030-FR-039). The state
+       (a{sv}): state, kind, words (what to say at this step), address and user (what was
+       typed, for Back), can_back; and by state:
+         address       SubmitAddress
+         finding       (wait)
+         confirm-host  host; AcceptHost or Back
+         certificate   host, fingerprint (SHA-256); TrustCertificate or Back
+         browser       login_url (show as a link and a code); waits up to 20 minutes
+         password      SubmitPassword
+         choose        collections (remote, type, name, kinds, read_only, color, on),
+                       defaults (kind -> remote); Choose
+         leaves        host, copy_count, collections, defaults; Confirm(copy)
+         adding        (wait)
+         done          account
+         exists        account (that account's page)
+         cancelled, failed, timed-out: words; failed allows Back.
+       Leaving before "done" leaves nothing behind. The object goes away a minute after the
+       flow ended. -->
+  <interface name="org.glassine.Pim1.Flow">
+    <method name="GetState">
+      <arg name="state" type="a{sv}" direction="out"/>
+    </method>
+    <method name="SubmitAddress">
+      <arg name="address" type="s" direction="in"/>
+    </method>
+    <method name="AcceptHost"/>
+    <method name="TrustCertificate"/>
+    <method name="SubmitPassword">
+      <arg name="user" type="s" direction="in"/>
+      <arg name="password" type="s" direction="in"/>
+    </method>
+    <!-- on: the remote hrefs turned on; defaults: kind -> remote href (a kind left out keeps
+         its current default). -->
+    <method name="Choose">
+      <arg name="on" type="as" direction="in"/>
+      <arg name="defaults" type="a{ss}" direction="in"/>
+    </method>
+    <method name="Confirm">
+      <arg name="copy" type="b" direction="in"/>
+    </method>
+    <method name="Back"/>
+    <method name="Cancel"/>
+    <signal name="StateChanged">
+      <arg name="state" type="a{sv}"/>
+    </signal>
+  </interface>
 </node>

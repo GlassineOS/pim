@@ -96,6 +96,7 @@ class Middleware:
         method = environ.get("REQUEST_METHOD", "")
         path = environ.get("PATH_INFO", "")
         user = basic_user(environ)
+        radicale_glue.REQUEST.login = user
         norm = "/" + "/".join(p for p in path.split("/") if p) + "/"
         if method in ("DELETE", "MOVE") and norm in self.protected:
             start_response("403 Forbidden", [("Content-Type", "text/plain")])
