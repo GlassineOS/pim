@@ -100,12 +100,16 @@ class Middleware:
         if method in ("DELETE", "MOVE") and norm in self.protected:
             start_response("403 Forbidden", [("Content-Type", "text/plain")])
             return [b"The on-this-device collections can't be removed.\n"]
-        note = None
-        if method == "PUT" and user == "sync":
+        note = kind = None
+        if method == "PUT":
             n = int(environ.get("CONTENT_LENGTH") or 0)
             body = environ["wsgi.input"].read(n) if n else b""
             text = body.decode("utf-8", "replace")
-            current = self._internal_get(environ, path)
+            try:
+                kind = ical.KIND_NAMES.get(ical.info(text)["kind"])
+            except ValueError:
+                pass
+            current = self._internal_get(environ, path) if user == "sync" else None
             if current:
                 try:
                     kept = ical.keep_x_props(current, text)
@@ -129,6 +133,8 @@ class Middleware:
                 ev["to"] = environ.get("HTTP_DESTINATION", "")
             if note:
                 ev["note"] = note
+            if kind:
+                ev["kind"] = kind
             self.feed.send(**ev)
         return out
 

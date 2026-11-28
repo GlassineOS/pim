@@ -9,7 +9,7 @@ import sys
 
 from gi.repository import Gio, GLib
 
-from . import bus
+from . import bus, eds
 from .store.manager import Store
 
 VERSION = 1
@@ -42,6 +42,8 @@ class Daemon:
         self.store.listeners.append(self._store_changed)
         self.store.collection_listeners.append(self._collections_changed)
         self.modules = []
+        if eds.installed():
+            self.modules.append(eds.Eds(self))
 
     def run(self):
         self.store.start()
@@ -52,6 +54,7 @@ class Daemon:
             end = GLib.get_monotonic_time() + 20 * 1000000
             while not self.store.ready and GLib.get_monotonic_time() < end:
                 ctx.iteration(True)
+            self.store.collections_changed()
         self.owner = Gio.bus_own_name(Gio.BusType.SESSION, bus.NAME, Gio.BusNameOwnerFlags.NONE,
                                       self._bus_acquired, None, self._name_lost)
         for sig in (signal.SIGTERM, signal.SIGINT):

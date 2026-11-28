@@ -8,3 +8,4 @@ gnome-keyring
 py3-pytest
 iproute2
 strace
+evolution-data-server

@@ -15,7 +15,7 @@ which the packaging provides with gnome-keyring's secrets component.
 
 The first spec is
 [`specs/001-calendar-and-contacts`](specs/001-calendar-and-contacts/spec.md). Settings'
-accounts page is GlassineOS/shell spec 014. Built so far: the store.
+accounts page is GlassineOS/shell spec 014. Built so far: the store and its EDS sources.
 
 ## How it is built
 
@@ -30,6 +30,22 @@ change or refuse some app-only (`X-`) properties (`test/test_store.py` shows whi
 Where things are, per person: the items in `$XDG_DATA_HOME/glassine-pim/store/`, the
 collection list and defaults in `$XDG_STATE_HOME/glassine-pim/`, the store's credentials in
 the Secret Service (schema `org.glassine.Pim1.Store`, attribute `user`).
+
+### Evolution Data Server
+
+When EDS is installed, the account service keeps one EDS source per collection in
+`$XDG_CONFIG_HOME/evolution/sources/glassine-pim-NAME.source` (a calendar source carries the
+Calendar, Task List and Memo List parts its collection accepts), all pointing at the store on
+`127.0.0.1`, with the store's password under EDS's own secret schema. EDS's default sources
+(`org.gnome.Evolution.DefaultSources`) follow the store's defaults, so GNOME apps put new
+entries where every other app does. When a client other than EDS changes a collection, the
+account service asks EDS's running backend to refresh (it never starts EDS for that).
+EDS's built-in "Personal" sources stay as they are; nothing points at them.
+
+An `X-` value is TEXT unless the property says otherwise (RFC 5545 3.8.8.2): a bare `;` or
+`,` in it is not valid, and EDS writes it escaped (`neaten=on\;autograph=off`) when it edits
+the item. The value it means is the same; apps that want their lines byte for byte write
+valid TEXT.
 
 The session starts the account service with `glassine-pim` (so the store's port is
 listening before the first client); anything that calls it on the bus starts it too.
