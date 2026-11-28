@@ -224,11 +224,14 @@ class Flow:
         if self.state in ENDED + ("adding",) and self.state != "failed":
             raise bus.Error("WrongState", "The flow can't go back from here.")
         self.gen += 1
-        self._give_back()
         prev = self.history.pop() if self.history else "address"
         if prev in ("confirm-host", "certificate", "browser") or self.state == "failed":
             prev = "address"
             self.history = []
+        if prev in ("address", "password"):
+            # the sign-in will be done again: a granted app password goes back, a typed one is dropped
+            self._give_back()
+            self.password = None
         self.state, self.words = prev, ""
         self.exported.emit("StateChanged", "a{sv}", bus.dictv(self.describe()))
         return None

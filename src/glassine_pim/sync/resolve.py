@@ -38,8 +38,27 @@ class UnixHTTP(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
+def _request(sock, method, path, body, depth):
+    try:
+        c = UnixHTTP(sock)
+        c.request(method, path, body.encode(), {"Depth": depth, "Content-Type": "application/xml"})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+    except OSError:
+        return None
+    if r.status != 207:
+        return None
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError:
+        return None
+
+
 def recorded_time(sock, collection, uid, typ):
-    """The getlastmodified the side recorded for the item with this UID, as a timestamp."""
+    """The getlastmodified the side recorded for the item with this UID, as a timestamp: the
+    item found by its UID (a REPORT), its time read with PROPFIND (servers such as Radicale
+    give getlastmodified there only)."""
     if typ == "calendar":
         body = ('<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
                 '<d:prop><d:getlastmodified/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter '
@@ -52,28 +71,25 @@ def recorded_time(sock, collection, uid, typ):
                 'collation="i;octet" match-type="equals">%s</a:text-match></a:prop-filter></a:filter>'
                 '</a:addressbook-query>')
         kinds = (None,)
+    body = body.replace("<d:getlastmodified/>", "<d:getetag/>")
     for kind in kinds:
         q = body % ((kind, _x(uid)) if kind else (_x(uid),))
-        try:
-            c = UnixHTTP(sock)
-            c.request("REPORT", collection, q.encode(), {"Depth": "1", "Content-Type": "application/xml"})
-            r = c.getresponse()
-            data = r.read()
-            c.close()
-        except OSError:
-            return None
-        if r.status != 207:
+        root = _request(sock, "REPORT", collection, q, "1")
+        if root is None:
             continue
-        try:
-            root = ET.fromstring(data)
-        except ET.ParseError:
-            return None
-        for el in root.iter("{DAV:}getlastmodified"):
-            if el.text:
-                try:
-                    return email.utils.parsedate_to_datetime(el.text.strip()).timestamp()
-                except (TypeError, ValueError):
-                    pass
+        for href in root.iter("{DAV:}href"):
+            if not href.text:
+                continue
+            props = _request(sock, "PROPFIND", href.text.strip(), '<?xml version="1.0"?><d:propfind '
+                             'xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>', "0")
+            if props is None:
+                continue
+            for el in props.iter("{DAV:}getlastmodified"):
+                if el.text:
+                    try:
+                        return email.utils.parsedate_to_datetime(el.text.strip()).timestamp()
+                    except (TypeError, ValueError):
+                        pass
     return None
 
 

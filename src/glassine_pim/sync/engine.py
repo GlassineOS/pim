@@ -25,6 +25,7 @@ from . import transport
 
 PIMSYNC = os.environ.get("GLASSINE_PIM_PIMSYNC", "pimsync")
 RUN_TIMEOUT = paths.seconds("SYNC_TIMEOUT", 1800)
+RESOLVE_TIMEOUT = paths.seconds("RESOLVE_TIMEOUT", 300)
 
 
 def emit(**kw):
@@ -76,8 +77,10 @@ class Run:
         with self.lock:
             if st == 401:
                 self.signin = True
-            elif method in ("PROPFIND", "REPORT") and st not in (207, 404):
-                # a captive portal or anything else that isn't a calendar server
+            elif method in ("PROPFIND", "REPORT") and st not in (207, 404) and \
+                    "xml" not in h.get("content-type", "").lower():
+                # a captive portal or anything else that isn't a calendar server (a DAV error
+                # on one request comes as XML and stays that request's)
                 self.unreachable = "not a calendar server's answer (%d)" % st
             elif method == "PUT":
                 if 200 <= st < 300:
@@ -281,15 +284,15 @@ class Run:
         self.conf_path = path
         return path
 
-    def _pimsync(self, conf, command, answer=None):
+    def _pimsync(self, conf, command, answer=None, timeout=RUN_TIMEOUT):
         env = dict(os.environ)
         env.pop("http_proxy", None)
         p = subprocess.Popen([PIMSYNC, "-c", conf, "-v", "warn", command], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         buf = b""
-        end = time.monotonic() + RUN_TIMEOUT
+        end = time.monotonic() + timeout
         os.set_blocking(p.stdout.fileno(), True)
-        timer = threading.Timer(RUN_TIMEOUT, p.kill)
+        timer = threading.Timer(timeout, p.kill)
         timer.start()
         try:
             while True:
@@ -323,8 +326,10 @@ class Run:
                 return b"y\n"
             if tail.endswith(b"(E)dit, (S)kip, or (Q)uit? "):
                 return b"b\n"     # a property changed on both sides: the server's (FR-047)
+            if tail.endswith(b"(Q)uit? "):
+                return b"q\n"     # a question this program doesn't know: stop, never wait on it
             return None
-        return self._pimsync(conf, "resolve-conflicts", answer)
+        return self._pimsync(conf, "resolve-conflicts", answer, RESOLVE_TIMEOUT)
 
 
 _ALL_DATA = {

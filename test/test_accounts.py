@@ -367,6 +367,171 @@ def test_conflict_later_wins_and_the_other_is_kept(pim, backend, certs, made):
     assert "SUMMARY:On the server" in backend.get("alice", "/alice/work/c.ics")[2].decode()
 
 
+def _work(p, aid):
+    return next(c for c in p.call("Store", "ListCollections") if c["account"] == aid and c["name"] == "Work")
+
+
+def _linked(p, front, backend, *items):
+    for uid, summary in items:
+        backend.put("alice", "/alice/work/%s.ics" % uid, event(uid, summary))
+    aid, _ = add_other(p, front)
+    wait_status(p, aid, lambda st: st["state"] == "synced" and st["last_sync"] > 0)
+    return aid, _work(p, aid)
+
+
+def _sync(p, aid):
+    t = time.time()
+    p.call("Accounts", "SyncNow", "s", aid)
+    return wait_status(p, aid, synced_after(t))
+
+
+def test_conflict_server_wins_when_it_changed_later(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, work = _linked(p, front, backend, ("c", "First"))
+    p.call("Accounts", "SetPaused", "sb", aid, True)
+    # the device's own LAST-MODIFIED says later, but the server recorded its change later:
+    # the times each side recorded decide first
+    p.put(work["href"] + "c.ics", event("c", "On the device", "20301231T000000Z"))
+    time.sleep(1.1)
+    backend.put("alice", "/alice/work/c.ics", event("c", "On the server", "20261102T000000Z"))
+    t = time.time()
+    p.call("Accounts", "SetPaused", "sb", aid, False)
+    wait_status(p, aid, synced_after(t))
+    assert "SUMMARY:On the server" in p.get(work["href"] + "c.ics")[2].decode()
+    assert "SUMMARY:On the server" in backend.get("alice", "/alice/work/c.ics")[2].decode()
+    kept = p.call("Accounts", "ListReplaced", "s", aid)
+    assert len(kept) == 1 and kept[0]["side"] == "device" and "On the device" in kept[0]["text"]
+
+
+def test_edit_beats_delete_both_ways(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, work = _linked(p, front, backend, ("a", "Edited here"), ("b", "Edited there"))
+    p.call("Accounts", "SetPaused", "sb", aid, True)
+    # a: edited on the device, deleted on the server; b: deleted on the device, edited on the server
+    p.put(work["href"] + "a.ics", event("a", "Edited here 2", "20261105T000000Z"))
+    backend.request("DELETE", "/alice/work/a.ics", user="alice")
+    assert p.store("DELETE", work["href"] + "b.ics")[0] in (200, 204)
+    backend.put("alice", "/alice/work/b.ics", event("b", "Edited there 2", "20261105T000000Z"))
+    t = time.time()
+    p.call("Accounts", "SetPaused", "sb", aid, False)
+    wait_status(p, aid, synced_after(t))
+    _sync(p, aid)
+    remote = backend.items("alice", "/alice/work/")
+    assert any("SUMMARY:Edited here 2" in x for x in remote.values()), remote
+    assert any("SUMMARY:Edited there 2" in x for x in remote.values()), remote
+    assert "SUMMARY:Edited here 2" in p.get(work["href"] + "a.ics")[2].decode()
+    st, _, body = p.get(work["href"] + "b.ics")
+    assert st == 200 and "SUMMARY:Edited there 2" in body.decode()
+
+
+def test_emptied_on_the_server_keeps_the_items_as_versions(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, work = _linked(p, front, backend, ("e1", "One"), ("e2", "Two"))
+    for uid in ("e1", "e2"):
+        backend.request("DELETE", "/alice/work/%s.ics" % uid, user="alice")
+    _sync(p, aid)
+    assert next(c for c in p.call("Store", "ListCollections") if c["href"] == work["href"])["count"] == 0
+    kept = p.call("Accounts", "ListReplaced", "s", aid)
+    assert sorted(k["uid"] for k in kept) == ["e1", "e2"] and all(k["reason"] == "emptied on the server" for k in kept)
+
+
+def test_emptied_here_by_the_person_empties_the_server(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, work = _linked(p, front, backend, ("d1", "One"), ("d2", "Two"))
+    p.call("Accounts", "SetPaused", "sb", aid, True)
+    for uid in ("d1", "d2"):
+        assert p.store("DELETE", work["href"] + "%s.ics" % uid)[0] in (200, 204)
+    t = time.time()
+    p.call("Accounts", "SetPaused", "sb", aid, False)
+    wait_status(p, aid, lambda st: synced_after(t)(st) and st["waiting"] == 0)
+    assert backend.items("alice", "/alice/work/") == {}
+
+
+def test_emptied_here_without_deletes_leaves_the_server_alone(pim, backend, certs, made):
+    """Items gone from the store without anyone deleting them (lost files): the server's
+    stay, and come back."""
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, work = _linked(p, front, backend, ("l1", "One"), ("l2", "Two"))
+    p.stop()
+    d = os.path.join(p.home, "data", "glassine-pim", "store", "collection-root", "me", work["href"].split("/")[2])
+    for n in os.listdir(d):
+        if n.endswith(".ics"):
+            os.unlink(os.path.join(d, n))
+    shutil.rmtree(os.path.join(d, ".Radicale.cache"), ignore_errors=True)
+    p.start()
+    _sync(p, aid)
+    assert len(backend.items("alice", "/alice/work/")) == 2
+
+
+def test_name_changed_on_both_sides_takes_the_servers(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, work = _linked(p, front, backend)
+    p.call("Accounts", "SetPaused", "sb", aid, True)
+    rename = ('<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>%s'
+              '</d:displayname></d:prop></d:set></d:propertyupdate>')
+    assert p.store("PROPPATCH", work["href"], rename % "Mine", {"Content-Type": "application/xml"})[0] == 207
+    assert backend.request("PROPPATCH", "/alice/work/", rename % "Office", {"Content-Type": "application/xml"},
+                           user="alice")[0] == 207
+    t = time.time()
+    p.call("Accounts", "SetPaused", "sb", aid, False)
+    wait_status(p, aid, synced_after(t), 90)
+    _sync(p, aid)
+    names = {c["href"]: c["name"] for c in p.call("Store", "ListCollections")}
+    assert names[work["href"]] == "Office"
+
+
+def test_read_only_on_the_server_is_read_only_here(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    backend.mkcalendar("alice", "shared", "Shared")
+    backend.put("alice", "/alice/shared/s1.ics", event("s1", "Holiday"))
+    backend.read_only(["shared"])
+    backend.restart()
+    p = pim()
+    aid, choose = add_other(p, front)
+    assert {c["name"]: c["read_only"] for c in choose["collections"]}["Shared"] is True
+    assert choose["defaults"]["event"] != next(c["remote"] for c in choose["collections"] if c["name"] == "Shared")
+    wait_status(p, aid, lambda st: st["state"] == "synced" and st["last_sync"] > 0)
+    shared = next(c for c in p.call("Store", "ListCollections") if c["account"] == aid and c["name"] == "Shared")
+    assert shared["read_only"] is True
+    assert p.get(shared["href"] + "s1.ics")[0] == 200          # the sync wrote it
+    assert p.put(shared["href"] + "mine.ics", event("mine", "Mine"))[0] == 403   # apps can't
+
+
+def test_back_after_the_browser_sign_in_keeps_the_app_password(pim, backend, certs, made):
+    front = Front(backend, certs, mode="nextcloud")
+    made.append(front)
+    p = pim()
+    flow = p.call("Accounts", "StartFlow", "s", "nextcloud")
+    p.call("Flow", "SubmitAddress", "s", "localhost:%d" % front.port, path=flow)
+    wait_state(p, flow, "browser")
+    front.grant("alice")
+    c = wait_state(p, flow, "choose")
+    on = [x["remote"] for x in c["collections"]]
+    p.call("Flow", "Choose", "asa{ss}", on, c["defaults"], path=flow)
+    wait_state(p, flow, "leaves")
+    p.call("Flow", "Back", path=flow)
+    assert state(p, flow)["state"] == "choose"
+    p.call("Flow", "Choose", "asa{ss}", on, c["defaults"], path=flow)
+    wait_state(p, flow, "leaves")
+    p.call("Flow", "Confirm", "b", False, path=flow)
+    aid = wait_state(p, flow, "done")["account"]
+    wait_status(p, aid, lambda st: st["state"] == "synced" and st["last_sync"] > 0)
+    assert front.revoked == []
+
+
 def test_revoked_password_asks_to_sign_in_again(pim, backend, certs, made):
     front = Front(backend, certs)
     made.append(front)

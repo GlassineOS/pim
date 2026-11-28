@@ -70,14 +70,21 @@ class Radicale:
         self.users_path = os.path.join(d, "users")
         self.users = dict(users)
         self._write_users()
+        self.rights_path = os.path.join(d, "rights")
+        self.read_only([])
         conf = os.path.join(d, "config")
         with open(conf, "w") as f:
             f.write("[server]\nhosts = 127.0.0.1:%d\n%s[auth]\ntype = htpasswd\nhtpasswd_filename = %s\n"
-                    "htpasswd_encryption = plain\ncache_logins = False\n[storage]\nfilesystem_folder = %s\n"
-                    "[logging]\nlevel = warning\n" % (self.port, "max_content_length = %d\n" % max_size if max_size else "",
-                                                       self.users_path, os.path.join(d, "collections")))
-        self.log = open(os.path.join(d, "log"), "ab")
-        self.proc = subprocess.Popen([sys.executable, "-m", "radicale", "--config", conf], stdout=self.log,
+                    "htpasswd_encryption = plain\ncache_logins = False\n[rights]\ntype = from_file\nfile = %s\n"
+                    "[storage]\nfilesystem_folder = %s\n[logging]\nlevel = warning\n"
+                    % (self.port, "max_content_length = %d\n" % max_size if max_size else "", self.users_path,
+                       self.rights_path, os.path.join(d, "collections")))
+        self.conf = conf
+        self._start()
+
+    def _start(self):
+        self.log = open(os.path.join(self.d, "log"), "ab")
+        self.proc = subprocess.Popen([sys.executable, "-m", "radicale", "--config", self.conf], stdout=self.log,
                                      stderr=self.log)
         end = time.monotonic() + 15
         while time.monotonic() < end:
@@ -87,6 +94,17 @@ class Radicale:
             except OSError:
                 time.sleep(0.05)
         raise RuntimeError("radicale didn't start")
+
+    def read_only(self, names):
+        """Make the user's collections with these names read-only (Radicale reads the file
+        when it starts: restart() after)."""
+        rules = ["[root]\nuser: .+\ncollection:\npermissions: R\n",
+                 "[principal]\nuser: .+\ncollection: {user}\npermissions: RW\n"]
+        for i, n in enumerate(names):
+            rules.append("[ro%d]\nuser: .+\ncollection: {user}/%s\npermissions: r\n" % (i, n))
+        rules.append("[collections]\nuser: .+\ncollection: {user}/[^/]+\npermissions: rw\n")
+        with open(self.rights_path, "w") as f:
+            f.write("\n".join(rules))
 
     def _write_users(self):
         with open(self.users_path, "w") as f:
@@ -147,6 +165,10 @@ class Radicale:
         self.proc.terminate()
         self.proc.wait()
         self.log.close()
+
+    def restart(self):
+        self.stop()
+        self._start()
 
 
 class Front:

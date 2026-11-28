@@ -26,6 +26,7 @@ LOCAL_MAX = paths.seconds("LOCAL_MAX", 60)
 PERIOD = paths.seconds("PERIOD", 15 * 60)               # the server's changes, every 15 minutes
 RETRY = paths.seconds("RETRY", 5 * 60)                  # after "can't reach"
 STATUS_EVERY = paths.seconds("STATUS_EVERY", 5)         # FR-051
+LOCKED_RETRY = paths.seconds("LOCKED_RETRY", 60)        # the secret storage not unlocked yet
 
 REASONS = {"too-large": "too large", "storage-full": "the server's storage is full",
            "kind-not-accepted": "this calendar doesn't take this kind of entry",
@@ -316,9 +317,11 @@ class Accounts:
         try:
             secret = secrets.lookup(secrets.ACCOUNT, {"account": aid})
         except secrets.Unavailable:
-            secret = None
+            # the secret storage isn't unlocked (yet): the store works, syncing tries again soon
+            self._schedule_periodic(aid, LOCKED_RETRY)
+            return
         if not secret:
-            # the secret storage is locked or lost it: the store works, syncing waits
+            # the secret storage has no secret for it: only signing in again helps
             a["sticky"] = "sign-in"
             self.save()
             self.status_changed(aid)
