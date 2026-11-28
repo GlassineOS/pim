@@ -10,7 +10,8 @@ decision 0017 describes:
 
 The store's server and the sync engine are existing programs, packaged by
 `GlassineOS/packages`; this repository holds what joins them and says what they must do
-together.
+together. Account secrets go to the person's secret storage (GlassineOS/docs decision 0018),
+which the packaging provides with gnome-keyring's secrets component.
 
 **Not started.** The first spec is
 [`specs/001-calendar-and-contacts`](specs/001-calendar-and-contacts/spec.md). Settings'

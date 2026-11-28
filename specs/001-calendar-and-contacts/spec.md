@@ -7,7 +7,8 @@ person that every app is a client of, one sync engine, and one list of outside s
 (Nextcloud and any CalDAV or CardDAV server), set up in Settings."
 **Builds on**: GlassineOS/docs decisions [0017](https://github.com/GlassineOS/docs/blob/main/docs/decisions/0017-calendar-and-contacts-data.md)
 (the store, every app a client, one sync engine) and [0006](https://github.com/GlassineOS/docs/blob/main/docs/decisions/0006-data-encryption.md)
-(user data unlocked at login).
+(user data unlocked at login) and [0018](https://github.com/GlassineOS/docs/blob/main/docs/decisions/0018-secrets.md)
+(secrets: one store per person, unlocked at login).
 
 ## Context
 
@@ -302,7 +303,7 @@ Settings shows, with what the person can do there.
 | iCalendar (RFC 5545), vCard (RFC 6350) | consumed | — | — |
 | CalDAV (RFC 4791), CardDAV (RFC 6352), WebDAV collection sync (RFC 6578), service discovery (RFC 6764) | consumed | — | — |
 | Nextcloud's sign-in for apps (Login Flow v2) | consumed | v2 | Nextcloud's developer documentation |
-| The person's secret storage, unlocked at login | consumed | — | the session (not specified yet; see Assumptions) |
+| The person's secret storage, unlocked at login | consumed | — | GlassineOS/docs decision 0018 |
 | The system's web browser, opened with a link | consumed | — | the session's default browser |
 | The store, every app a client, one sync engine, outside services set up in Settings | consumed | — | GlassineOS/docs decision 0017 |
 | User data unlocked at login | consumed | — | GlassineOS/docs decision 0006 |
@@ -408,8 +409,8 @@ syncing across a sleep and wake, on a device (decision 0017's owed checks).
 - Each person on a device has their own login and user data (decision 0006); the account list,
   the store and the secrets are per person: each person has one account list, kept by Settings,
   that every app of that person reads.
-- The session offers each person a secret storage unlocked at login. GlassineOS doesn't specify
-  one yet; this spec needs it.
+- Each person has one secret storage, unlocked at login, that programs reach through one standard
+  interface (GlassineOS/docs decision 0018).
 - The system has a web browser for the browser sign-in; without one, the link and code of FR-033
   let the person sign in on another device.
 - Outside servers keep app-only properties as decision 0017 asks of clients; FR-045 covers those
