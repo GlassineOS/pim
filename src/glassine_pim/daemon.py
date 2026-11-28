@@ -38,10 +38,13 @@ class StoreInterface:
 class AccountsInterface:
     """Settings' side (shell spec 014) and every app's read side (planner spec 002)."""
 
-    # what changes the account list, an account or the defaults: Settings alone (FR-020); the
-    # rest only reads
+    # what changes the account list, an account or the defaults: Settings alone (FR-020)
     SETTINGS_ONLY = frozenset(("StartFlow", "Reconnect", "Rename", "SetPaused", "SyncNow", "SetDefault",
                                "SetCollectionEnabled", "Remove", "RestoreReplaced", "Import"))
+    # what only Settings' pages read: Settings alone too; apps read the list and each account's
+    # status (with its waiting and refused counts)
+    SETTINGS_READS = frozenset(("GetRemovalInfo", "ListReplaced", "ListRefused", "ListWaiting",
+                                "InspectImport"))
 
     def __init__(self, daemon):
         self.d = daemon
@@ -61,6 +64,8 @@ class AccountsInterface:
         return done
 
     def allow(self, sender, method):
+        if method in self.SETTINGS_READS and not self.d.callers.is_settings(sender):
+            raise bus.Error("NotAllowed", "Only Settings reads this.")
         return method not in self.SETTINGS_ONLY or self.d.callers.is_settings(sender)
 
     def ListAccounts(self, invocation=None):

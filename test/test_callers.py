@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Only Settings changes the account list (pim spec 001 FR-020); a flow answers only the
-client that started it."""
+"""Only Settings changes the account list and reads the lists only its pages show (pim spec
+001 FR-020); every app reads the list and the status; a flow answers only the client that
+started it."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,8 @@ import pytest
 from gi.repository import Gio, GLib
 
 from conftest import NAME, PATH, Person
+# the test servers and the whole connection flow, for a real account (fixtures included)
+from test_accounts import Front, add_other, backend, certs, made, pim, wait_status  # noqa: F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
@@ -29,14 +33,18 @@ CHANGES = [
     ("RestoreReplaced", "ss", ("a1", "v1")),
     ("Import", "ss", ("/nonexistent.ics", "/me/calendar/")),
 ]
-READS = [
-    ("ListAccounts", None, ()),
-    ("GetAccount", "s", ("a1",)),
+# what Settings' pages alone read: Settings-only too
+LISTS = [
     ("GetRemovalInfo", "s", ("a1",)),
     ("ListReplaced", "s", ("a1",)),
     ("ListRefused", "s", ("a1",)),
     ("ListWaiting", "s", ("a1",)),
     ("InspectImport", "s", ("/nonexistent.ics",)),
+]
+# what every client reads
+READS = [
+    ("ListAccounts", None, ()),
+    ("GetAccount", "s", ("a1",)),
 ]
 
 # a stand-in for the Settings program: calls each method given on the command line, prints the
@@ -104,11 +112,11 @@ def settings_at(make_person, tmpdir_short):
     return make
 
 
-def test_other_clients_are_refused_every_change_and_may_read(settings_at):
+def test_other_clients_are_refused_every_change_and_list_and_may_read(settings_at):
     p, _ = settings_at()
     defaults = p.call("Store", "GetDefaults")
     before = accounts_file(p)
-    for method, sig, args in CHANGES:
+    for method, sig, args in CHANGES + LISTS:
         assert error_of(p, method, sig, args) == "org.glassine.Pim1.Error.NotAllowed", method
     for method, sig, args in READS:
         assert error_of(p, method, sig, args) != "org.glassine.Pim1.Error.NotAllowed", method
@@ -127,6 +135,54 @@ def test_settings_may_change(settings_at):
     assert out[1] == "org.glassine.Pim1.Error.NotFound", out  # Reconnect of no such account
     # started by its interpreter by hand, it is the same program
     assert run([sys.executable, prog, as_arg(*CHANGES[5])], p) == ["ok"]
+
+
+def test_settings_may_read_the_lists(settings_at, tmpdir_short):
+    p, prog = settings_at()
+    path = os.path.join(tmpdir_short, "in.vcf")
+    with open(path, "w", newline="") as f:
+        f.write("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Ada\r\nN:Ada;;;;\r\nEND:VCARD\r\n")
+    lists = LISTS[:-1] + [("InspectImport", "s", (path,))]
+    out = run([prog] + [as_arg(*c) for c in lists], p)
+    # no account a1 here: the account's lists say so, the file is read
+    assert out == ["org.glassine.Pim1.Error.NotFound"] * 4 + ["ok"], out
+
+
+def gdbus(p, method, *args):
+    """A call from a client that is not Settings (a compiled program of its own): its error
+    name, or what it answered."""
+    r = subprocess.run([shutil.which("gdbus"), "call", "--session", "--dest", NAME, "--object-path", PATH,
+                        "--method", NAME + ".Accounts." + method] + list(args),
+                       env=p.env, capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+        return r.stdout
+    return "org.glassine.Pim1.Error.NotAllowed" if "org.glassine.Pim1.Error.NotAllowed" in r.stderr else r.stderr
+
+
+def test_the_lists_of_a_real_account_answer_only_settings(pim, backend, certs, made, tmpdir_short):
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()               # the tests' own Python is Settings here (conftest)
+    aid, _ = add_other(p, front)
+    wait_status(p, aid, lambda st: st["state"] == "synced" and st["last_sync"] > 0)
+    path = os.path.join(tmpdir_short, "in.vcf")
+    with open(path, "w", newline="") as f:
+        f.write("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Ada\r\nN:Ada;;;;\r\nEND:VCARD\r\n")
+    for method, arg in (("GetRemovalInfo", aid), ("ListReplaced", aid), ("ListRefused", aid),
+                        ("ListWaiting", aid), ("InspectImport", path)):
+        assert gdbus(p, method, arg) == "org.glassine.Pim1.Error.NotAllowed", method
+    # Settings gets them
+    info = p.call("Accounts", "GetRemovalInfo", "s", aid)
+    assert info["waiting"] == 0 and info["collections"] == 2
+    assert p.call("Accounts", "ListReplaced", "s", aid) == []
+    assert p.call("Accounts", "ListRefused", "s", aid) == []
+    assert p.call("Accounts", "ListWaiting", "s", aid) == []
+    info = p.call("Accounts", "InspectImport", "s", path)
+    assert info["kinds"] == ["contact"] and info["count"] == 1
+    # the other client still reads the list and the status, the counts included
+    assert aid in gdbus(p, "ListAccounts")
+    seen = gdbus(p, "GetAccount", aid)
+    assert re.search(r"'waiting': <(int64 )?0>", seen) and re.search(r"'refused': <(int64 )?0>", seen), seen
 
 
 def test_a_copy_or_another_script_is_not_settings(settings_at, tmpdir_short):

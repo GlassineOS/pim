@@ -125,13 +125,19 @@ Settings alone changes the list, an account or the defaults: `StartFlow(kind)`,
 `Reconnect(id)` (sign in again, trust a new certificate), `Rename`, `SetPaused`, `SyncNow`,
 `SetDefault(kind, href)`, `SetCollectionEnabled(id, remote, on, keep)`, `Remove(id, keep)`
 (never touches the server), `RestoreReplaced` and `Import(path, href)`; from any other client
-they fail with `org.glassine.Pim1.Error.NotAllowed` (see "Who may change accounts"). What
-Settings' pages read is open to every client: `GetRemovalInfo`, `ListReplaced`,
-`ListRefused`, `ListWaiting` and `InspectImport(path)`. Errors are
+they fail with `org.glassine.Pim1.Error.NotAllowed` (see "Who may use accounts"). What
+only Settings' pages read is Settings' alone too, and refused the same way:
+`GetRemovalInfo(id)`, `ListReplaced(id)`, `ListRefused(id)`, `ListWaiting(id)` and
+`InspectImport(path)`. An app shows how many changes wait and how many were refused from the
+status (`waiting`, `refused`) and sends the person to Settings for the entries. Errors are
 `org.glassine.Pim1.Error.NotFound`, `.Invalid`, `.WrongState`, `.NotAllowed` or `.Failed`,
 with a message in plain words.
 
-### Who may change accounts
+### Who may use accounts
+
+Every client may read the account list and the status (`ListAccounts`, `GetAccount`,
+`Version`, the signals) and use the store. Everything else on `org.glassine.Pim1.Accounts`,
+the changes and the lists only Settings shows, answers Settings alone.
 
 A client is Settings when its process runs the Settings program, `/usr/bin/glassine-settings`
 (GlassineOS/shell; `make install SETTINGS=…` names another path): the account service asks
@@ -148,8 +154,8 @@ other client can read what was typed or pass on a step; that one can't be preten
 
 What the Settings check is, and isn't, on a session bus that is the person's alone:
 
-- It keeps apps from changing accounts by mistake or because they want to: an app that is
-  not Settings is refused, and an app in a Flatpak sandbox reaches the bus through
+- It keeps apps from changing accounts, or reading Settings' lists, by mistake or because
+  they want to: an app that is not Settings is refused, and an app in a Flatpak sandbox reaches the bus through
   `xdg-dbus-proxy`, so its process is the proxy's and it is refused too.
 - It is not a wall against a program that wants in. Every program of the person runs as the
   same user: one can start the real Settings with code of its own (`PYTHONPATH`, a
