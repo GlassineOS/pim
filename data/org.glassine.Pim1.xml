@@ -39,7 +39,8 @@
     </signal>
   </interface>
   <!-- The account list and what Settings does with it (FR-020-FR-060). Any app of the person
-       may read the list and the status; Settings alone changes them (GlassineOS/shell spec 014).
+       may read the list and the status; Settings alone changes them and reads the rest
+       (GlassineOS/shell spec 014).
        An account (a{sv}): id, kind (nextcloud|other), name, server, host, user, paused,
        collections (local hrefs), remote_collections (remote, type, name, kinds, read_only,
        color, linked), status. A status (a{sv}): state (syncing|synced|waiting|unreachable|
@@ -47,10 +48,12 @@
        (sync-now|sign-in|trust|resume|show-versions|show-refused|""), waiting, refused,
        conflicts, last_sync (unix time, 0 = never), notes (as), progress_done and progress_total
        while a first sync runs. Methods fail with org.glassine.Pim1.Error.NotFound, .Invalid,
-       .WrongState, .NotAllowed or .Failed, the message in plain words. StartFlow, Reconnect,
-       Rename, SetPaused, SyncNow, SetDefault, SetCollectionEnabled, Remove, RestoreReplaced
-       and Import answer only Settings (README "Who may change accounts"); any other client
-       gets NotAllowed. -->
+       .WrongState, .NotAllowed or .Failed, the message in plain words. ListAccounts,
+       GetAccount, Version and the signals answer every client; every other method (StartFlow,
+       Reconnect, Rename, SetPaused, SyncNow, SetDefault, SetCollectionEnabled, GetRemovalInfo,
+       Remove, ListReplaced, RestoreReplaced, ListRefused, ListWaiting, InspectImport and
+       Import) answers only Settings (README "Who may use accounts"); any other client gets
+       NotAllowed. -->
   <interface name="org.glassine.Pim1.Accounts">
     <property name="Version" type="u" access="read"/>
     <method name="ListAccounts">

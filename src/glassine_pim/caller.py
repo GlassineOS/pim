@@ -11,7 +11,7 @@ Settings. The verdict is kept per unique bus name: the bus never gives a name ou
 
 This tells apps of the person apart, not people: any program the person runs can start the
 real Settings with code of its own injected, or change the account list on disk directly. See
-README "Who may change accounts"."""
+README "Who may use accounts"."""
 
 import os
 import shlex
