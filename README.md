@@ -121,13 +121,46 @@ line to show, such as "Synced 2 minutes ago"), `action` (what its button does), 
 `refused`, `conflicts`, `last_sync`, `notes`, and `progress_done`/`progress_total` during a
 first sync.
 
-Settings alone changes the list: `StartFlow(kind)`, `Reconnect(id)` (sign in again, trust a
-new certificate), `Rename`, `SetPaused`, `SyncNow`, `SetDefault(kind, href)`,
-`SetCollectionEnabled(id, remote, on, keep)`, `GetRemovalInfo`, `Remove(id, keep)` (never
-touches the server), `ListReplaced`/`RestoreReplaced`, `ListRefused`, `ListWaiting`,
-`InspectImport(path)` and `Import(path, href)`. Errors are
-`org.glassine.Pim1.Error.NotFound`, `.Invalid`, `.WrongState` or `.Failed`, with a message
-in plain words.
+Settings alone changes the list, an account or the defaults: `StartFlow(kind)`,
+`Reconnect(id)` (sign in again, trust a new certificate), `Rename`, `SetPaused`, `SyncNow`,
+`SetDefault(kind, href)`, `SetCollectionEnabled(id, remote, on, keep)`, `Remove(id, keep)`
+(never touches the server), `RestoreReplaced` and `Import(path, href)`; from any other client
+they fail with `org.glassine.Pim1.Error.NotAllowed` (see "Who may change accounts"). What
+Settings' pages read is open to every client: `GetRemovalInfo`, `ListReplaced`,
+`ListRefused`, `ListWaiting` and `InspectImport(path)`. Errors are
+`org.glassine.Pim1.Error.NotFound`, `.Invalid`, `.WrongState`, `.NotAllowed` or `.Failed`,
+with a message in plain words.
+
+### Who may change accounts
+
+A client is Settings when its process runs the Settings program, `/usr/bin/glassine-settings`
+(GlassineOS/shell; `make install SETTINGS=…` names another path): the account service asks
+the bus for the caller's process (`GetConnectionUnixProcessID`) and looks at
+`/proc/PID/exe`. That is the program itself, or, since Settings is a Python script, the
+interpreter on its `#!` line with the script as the argument it was started with
+(`/proc/PID/cmdline`). Files are compared by device and inode, with the caller's paths taken
+inside its own root and working directory, so a copy, or a file of that name in a sandbox,
+is not Settings. The answer is kept for each unique bus name (the bus never gives a name out
+twice).
+
+A flow (`org.glassine.Pim1.Flow`) answers only the unique bus name that started it, so no
+other client can read what was typed or pass on a step; that one can't be pretended.
+
+What the Settings check is, and isn't, on a session bus that is the person's alone:
+
+- It keeps apps from changing accounts by mistake or because they want to: an app that is
+  not Settings is refused, and an app in a Flatpak sandbox reaches the bus through
+  `xdg-dbus-proxy`, so its process is the proxy's and it is refused too.
+- It is not a wall against a program that wants in. Every program of the person runs as the
+  same user: one can start the real Settings with code of its own (`PYTHONPATH`, a
+  `sitecustomize`, `LD_PRELOAD`, a debugger), or change `accounts.json` and the secret
+  storage itself. The bus policy can't do better: on a session bus it tells users apart, not
+  programs.
+- The process the bus names is the one that connected; if it ended and its number went to
+  another process before the first call was checked, that process is the one looked at.
+- `GLASSINE_PIM_SETTINGS` (programs, split by `:`), in the account service's environment,
+  names other Settings programs; the host tests use it. Whoever starts the account service
+  chooses its environment.
 
 ### The connection flow (`org.glassine.Pim1.Flow`)
 

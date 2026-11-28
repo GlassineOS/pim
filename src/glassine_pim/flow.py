@@ -50,7 +50,8 @@ class Flow:
         self.exists = None
         self.account = None
         self.last_call = time.monotonic()
-        self.exported = bus.Exported(self.d.conn, self.path, "org.glassine.Pim1.Flow", self)
+        self.sender = sender                # the unique bus name that started it: the only one it answers
+        self.exported = bus.Exported(self.d.conn, self.path, "org.glassine.Pim1.Flow", self, self._allow)
         self.watch = Gio.bus_watch_name_on_connection(self.d.conn, sender, Gio.BusNameWatcherFlags.NONE, None,
                                                       lambda *a: self._vanished()) if sender else 0
         self.idle = GLib.timeout_add_seconds(60, self._idle_check)
@@ -61,6 +62,11 @@ class Flow:
             self.accepted.add(a["host"])
             self._go("finding")
             self._find()
+
+    def _allow(self, sender, method):
+        if self.sender and sender != self.sender:
+            raise bus.Error("NotAllowed", "This flow belongs to the window that started it.")
+        return True
 
     # what Settings reads
     def describe(self):
