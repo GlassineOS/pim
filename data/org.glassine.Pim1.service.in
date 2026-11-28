@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.glassine.Pim1
+Exec=@BINDIR@/glassine-pim

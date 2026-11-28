@@ -1,0 +1,10 @@
+python3
+py3-gobject3
+libsecret
+radicale
+dbus
+dbus-x11
+gnome-keyring
+py3-pytest
+iproute2
+strace

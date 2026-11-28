@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The account service of GlassineOS/pim (one per person's session, org.glassine.Pim1).
+import sys
+
+sys.path.insert(0, "@LIBDIR@")
+from glassine_pim.daemon import main  # noqa: E402
+
+sys.exit(main())
