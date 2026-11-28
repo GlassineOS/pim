@@ -13,3 +13,4 @@ pimsync
 py3-dnspython
 openssl
 dnsmasq
+make

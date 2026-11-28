@@ -51,6 +51,9 @@ class Person:
         self.env["HOME"] = tmp
         self.env["PYTHONPATH"] = SRC
         self.env["GLASSINE_PIM_STORE_IDLE"] = "300"
+        # the tests' own process stands in for Settings (FR-020): every program of this Python
+        # counts; test_callers.py sets real Settings programs
+        self.env["GLASSINE_PIM_SETTINGS"] = os.path.realpath(sys.executable)
         if bus_address:
             self.env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
         self.env.update(env_extra or {})

@@ -20,6 +20,9 @@ class Error(Exception):
         self.code, self.words = code, words
 
 
+NOT_ALLOWED = Error("NotAllowed", "Only Settings changes accounts.")
+
+
 def xml_path():
     here = os.path.dirname(os.path.abspath(__file__))
     for p in (os.path.join(here, "data", NAME + ".xml"),
@@ -68,16 +71,20 @@ def fail(invocation, err):
 
 class Exported:
     """Registers ``handler``'s methods (named as on the bus) for one interface at a path.
-    Properties come from ``handler.properties()`` (a dict of name -> GLib.Variant)."""
+    Properties come from ``handler.properties()`` (a dict of name -> GLib.Variant).
+    ``allow(sender, method)``, when given, is asked before each call; a call it refuses (False,
+    or a NotAllowed Error raised with words of its own) fails with NotAllowed."""
 
-    def __init__(self, conn, path, iface_name, handler):
-        self.conn, self.path, self.handler = conn, path, handler
+    def __init__(self, conn, path, iface_name, handler, allow=None):
+        self.conn, self.path, self.handler, self.allow = conn, path, handler, allow
         self.info = interface(iface_name)
         self.iface = iface_name
         self.reg = conn.register_object(path, self.info, self._call, self._get, None)
 
     def _call(self, conn, sender, path, iface, method, params, invocation):
         try:
+            if self.allow and not self.allow(sender, method):
+                raise NOT_ALLOWED
             res = getattr(self.handler, method)(*params.unpack(), invocation=invocation)
         except Error as e:
             fail(invocation, e)

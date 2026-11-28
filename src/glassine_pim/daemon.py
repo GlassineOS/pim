@@ -11,7 +11,7 @@ from gi.repository import Gio, GLib
 
 import threading
 
-from . import accounts, bus, eds, flow
+from . import accounts, bus, caller, eds, flow
 from .store.manager import Store
 
 VERSION = 1
@@ -38,6 +38,11 @@ class StoreInterface:
 class AccountsInterface:
     """Settings' side (shell spec 014) and every app's read side (planner spec 002)."""
 
+    # what changes the account list, an account or the defaults: Settings alone (FR-020); the
+    # rest only reads
+    SETTINGS_ONLY = frozenset(("StartFlow", "Reconnect", "Rename", "SetPaused", "SyncNow", "SetDefault",
+                               "SetCollectionEnabled", "Remove", "RestoreReplaced", "Import"))
+
     def __init__(self, daemon):
         self.d = daemon
         self.a = daemon.accounts
@@ -54,6 +59,9 @@ class AccountsInterface:
                 bus.reply(invocation, self.d.exported["accounts"].info, method, value_of(args[0] if len(args) > 1
                                                                                        else None))
         return done
+
+    def allow(self, sender, method):
+        return method not in self.SETTINGS_ONLY or self.d.callers.is_settings(sender)
 
     def ListAccounts(self, invocation=None):
         return [bus.dictv(self.a.describe(i)) for i in self.a.ids()]
@@ -167,9 +175,10 @@ class Daemon:
 
     def _bus_acquired(self, conn, name):
         self.conn = conn
+        self.callers = caller.Callers(conn)
         self.exported["store"] = bus.Exported(conn, bus.PATH, "org.glassine.Pim1.Store", StoreInterface(self))
-        self.exported["accounts"] = bus.Exported(conn, bus.PATH, "org.glassine.Pim1.Accounts",
-                                                 AccountsInterface(self))
+        a = AccountsInterface(self)
+        self.exported["accounts"] = bus.Exported(conn, bus.PATH, "org.glassine.Pim1.Accounts", a, a.allow)
         for m in self.modules:
             getattr(m, "on_bus", lambda c: None)(conn)
 

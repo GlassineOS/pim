@@ -47,7 +47,10 @@
        (sync-now|sign-in|trust|resume|show-versions|show-refused|""), waiting, refused,
        conflicts, last_sync (unix time, 0 = never), notes (as), progress_done and progress_total
        while a first sync runs. Methods fail with org.glassine.Pim1.Error.NotFound, .Invalid,
-       .WrongState or .Failed, the message in plain words. -->
+       .WrongState, .NotAllowed or .Failed, the message in plain words. StartFlow, Reconnect,
+       Rename, SetPaused, SyncNow, SetDefault, SetCollectionEnabled, Remove, RestoreReplaced
+       and Import answer only Settings (README "Who may change accounts"); any other client
+       gets NotAllowed. -->
   <interface name="org.glassine.Pim1.Accounts">
     <property name="Version" type="u" access="read"/>
     <method name="ListAccounts">
@@ -145,7 +148,8 @@
     </signal>
   </interface>
 
-  <!-- One run of the connection flow, at /org/glassine/Pim1/Flow/N (FR-030-FR-039). The state
+  <!-- One run of the connection flow, at /org/glassine/Pim1/Flow/N (FR-030-FR-039). It
+       answers only the unique bus name that started it (others get NotAllowed). The state
        (a{sv}): state, kind, words (what to say at this step), address and user (what was
        typed, for Back), can_back; and by state:
          address       SubmitAddress
