@@ -26,6 +26,13 @@
     <method name="GetDefaults">
       <arg name="defaults" type="a{ss}" direction="out"/>
     </method>
+    <!-- Where new items of kind (event|todo|journal|contact) go: the href of a writable
+         collection that takes it. For every client: an app's own setting picks it (planner
+         spec 002 FR-002); Invalid for another kind or such a collection. -->
+    <method name="SetDefault">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="href" type="s" direction="in"/>
+    </method>
     <!-- One change as the store accepted it: collection href, item href ("" for the
          collection itself), what (put|delete|move|props|created). -->
     <signal name="Changed">

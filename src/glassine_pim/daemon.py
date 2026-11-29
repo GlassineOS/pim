@@ -34,6 +34,10 @@ class StoreInterface:
     def GetDefaults(self, invocation=None):
         return self.d.store.defaults()
 
+    def SetDefault(self, kind, href, invocation=None):
+        # an app's own choice of where its new items go (planner spec 002 FR-002): every client
+        self.d.accounts.set_default(kind, href)
+
 
 class AccountsInterface:
     """Settings' side (shell spec 014) and every app's read side (planner spec 002)."""

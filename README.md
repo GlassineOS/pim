@@ -102,6 +102,9 @@ listening before the first client); anything that calls it on the bus starts it 
   `count`, and `color` when it has one.
 - `GetDefaults() -> a{ss}`: for each kind (`event`, `todo`, `journal`, `contact`) the
   `href` new items go to.
+- `SetDefault(kind, href)`: where new items of that kind go, for every client (an app's own
+  setting, such as the planner's "New entries go to"); the collection must take the kind and
+  be writable, else `org.glassine.Pim1.Error.Invalid`. `DefaultsChanged` tells every client.
 - Signals: `Changed(collection, item, what)` for each change the store accepted (`what`:
   `put`, `delete`, `props`, `created`; a move is a `delete` and a `put`),
   `CollectionsChanged()`, `DefaultsChanged(defaults)`.

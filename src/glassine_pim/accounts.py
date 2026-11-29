@@ -623,6 +623,8 @@ class Accounts:
         c = self.store.collection(href)
         if c is None or kind not in c["kinds"]:
             raise bus.Error("Invalid", "That collection doesn't take this kind of entry.")
+        if c.get("read_only"):
+            raise bus.Error("Invalid", "That collection can't be changed, so nothing new can go to it.")
         m = self.store.meta()
         m["defaults"][kind] = href
         self.store.save_meta(m)
