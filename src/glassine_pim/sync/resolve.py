@@ -8,7 +8,8 @@ getlastmodified); without those, the item's own LAST-MODIFIED/DTSTAMP/REV; when 
 decide either, the device's version wins. Called as
   resolve.py --versions DIR --collection LOCAL --remote-collection REMOTE --type T
              --local SOCK --remote SOCK  FILE_A FILE_B
-with A the store's version and B the server's; it writes the winner into both files in place
+with A the store's version and B the server's, the collections as they go on the wire
+(dav.wire()); it writes the winner into both files in place
 (pimsync reads them back through its own file handles)."""
 
 import argparse
@@ -22,7 +23,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
-from .. import ical
+from .. import dav, ical
 
 KEEP_DAYS = 30
 
@@ -181,7 +182,7 @@ def main(argv=None):
     tb = recorded_time(o.remote, o.remote_collection, uid, o.type) if uid else None
     win = choose(a, b, ta, tb)
     winner, loser, side = (a, b, "server") if win == "a" else (b, a, "device")
-    save_version(o.versions, o.collection, loser, side)
+    save_version(o.versions, dav.unwire(o.collection), loser, side)
     write_in_place(o.a, winner)
     write_in_place(o.b, winner)
     return 0

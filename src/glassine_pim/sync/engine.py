@@ -55,7 +55,8 @@ class Run:
         self.signin = False
         self.certificate = False
         self.unreachable = None
-        self.refused = {}       # remote href -> {...}
+        self.refused = {}       # remote href (decoded, as the links keep it) -> {...}
+        self.count_failed = None  # why a collection couldn't be counted
         self.xdrop = False
         self.done = 0
         self.total = 0
@@ -74,6 +75,8 @@ class Run:
                 self.unreachable = str(e) or "unreachable"
 
     def observe_remote(self, method, path, st, h, req, resp):
+        # ``path`` as pimsync sent it, on the wire; pim keeps hrefs decoded
+        href = dav.unwire(path)
         with self.lock:
             if st == 401:
                 self.signin = True
@@ -84,7 +87,7 @@ class Run:
                 self.unreachable = "not a calendar server's answer (%d)" % st
             elif method == "PUT":
                 if 200 <= st < 300:
-                    self.refused.pop(path, None)
+                    self.refused.pop(href, None)
                     self._progress()
                     if "etag" not in h and req and b"\nX-" in req:
                         threading.Thread(target=self._check_kept, args=(path, req), daemon=True).start()
@@ -94,7 +97,7 @@ class Run:
                         info = ical.info(req.decode("utf-8", "replace"))
                     except ValueError:
                         pass
-                    self.refused[path] = {"href": path, "reason": refusal_reason(st, resp), "uid": info.get("uid") or "",
+                    self.refused[href] = {"href": href, "reason": refusal_reason(st, resp), "uid": info.get("uid") or "",
                                           "title": _title(req)}
             elif method == "DELETE" and 200 <= st < 300:
                 self._progress()
@@ -167,7 +170,7 @@ class Run:
             empties = self._counts(links)
             code = 0
             if empties is None:
-                return dict(result, outcome="unreachable")
+                return dict(result, outcome="unreachable", detail=self.count_failed or "unreachable")
             if self.signin or self.certificate:
                 return dict(result, outcome="sign-in" if self.signin else "certificate")
             conf = self._config(links, empties)
@@ -221,7 +224,12 @@ class Run:
                 except (dav.Untrusted, dav.CertificateChanged):
                     self.certificate = True
                     return {}
-                except dav.Unreachable:
+                except dav.Unreachable as e:
+                    # which collection, and why: "can't reach" alone can't be looked into
+                    self.count_failed = "%s %s: %s" % (l["type"], dav.wire(l["remote"]), str(e) or "unreachable")
+                    sys.stderr.write(_scrub("glassine-pim-sync: %s: couldn't count %s\n"
+                                            % (self.a["base"], self.count_failed), self.job["secret"]))
+                    sys.stderr.flush()
                     return None
                 self.total += n_local + n_remote if not l.get("synced") else 0
                 if n_local == 0 and n_remote > 0 and l.get("synced"):
@@ -239,7 +247,7 @@ class Run:
 
     def _save_all(self, local, link):
         from . import resolve
-        st, h, body = local.request("REPORT", link["local"], _ALL_DATA[link["type"]], {"Depth": "1",
+        st, h, body = local.request("REPORT", dav.wire(link["local"]), _ALL_DATA[link["type"]], {"Depth": "1",
                                                                                      "Content-Type": "application/xml"})
         if st != 207:
             return
@@ -263,7 +271,7 @@ class Run:
             home = a.get("caldav_home" if typ == "calendar" else "carddav_home") or a.get("principal") or "/"
             for ro in (False, True):
                 stor.append('storage remote_%s%s {\n type %s\n url %s%s\n socket %s\n interval 0\n%s}'
-                            % (typ, "_ro" if ro else "", dav_type, a["base"], home, _q(self.remote_sock),
+                            % (typ, "_ro" if ro else "", dav_type, a["base"], dav.wire(home), _q(self.remote_sock),
                                " read_only\n" if ro else ""))
         lines += stor
         resolver = [sys.executable, "-m", "glassine_pim.sync.resolve", "--versions", self.job["versions_dir"],
@@ -272,11 +280,13 @@ class Run:
             i = hashlib.sha1(l["local"].encode()).hexdigest()[:12]   # stable: pimsync keys its state by pair
             typ = l["type"]
             rem = "remote_%s%s" % (typ, "_ro" if l["read_only"] else "")
-            cmd = " ".join(_q(x) for x in resolver + ["--collection", l["local"], "--remote-collection",
-                                                       l["remote"], "--type", typ])
+            # pimsync and the resolver get hrefs as they go on the wire
+            href_a, href_b = dav.wire(l["local"]), dav.wire(l["remote"])
+            cmd = " ".join(_q(x) for x in resolver + ["--collection", href_a, "--remote-collection", href_b,
+                                                       "--type", typ])
             lines.append('pair c%s {\n storage_a local_%s\n storage_b %s\n collection {\n  alias c%s\n'
                          '  href_a %s\n  href_b %s\n }\n on_delete skip\n on_empty %s\n'
-                         ' conflict_resolution cmd %s\n}' % (i, typ, rem, i, _q(l["local"]), _q(l["remote"]),
+                         ' conflict_resolution cmd %s\n}' % (i, typ, rem, i, _q(href_a), _q(href_b),
                                                             empties.get(l["local"], "sync"), cmd))
         path = os.path.join(self.run_dir, "pimsync-%s.conf" % uuid.uuid4().hex[:8])
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -342,7 +352,7 @@ _ALL_DATA = {
 
 
 def _local_count(local, href):
-    st, h, body = local.request("PROPFIND", href, '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop>'
+    st, h, body = local.request("PROPFIND", dav.wire(href), '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop>'
                                 '<d:getetag/></d:prop></d:propfind>', {"Depth": "1", "Content-Type": "application/xml"})
     if st != 207:
         return 0

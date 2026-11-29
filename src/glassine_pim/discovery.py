@@ -41,7 +41,7 @@ def parse_address(text, kind):
     if u.scheme != "https" or not u.hostname:
         raise NotFound(text)
     base = "https://" + u.hostname + (":%d" % u.port if u.port and u.port != 443 else "")
-    return base, u.path or "/", u.hostname
+    return base, dav.unwire(u.path) or "/", u.hostname
 
 
 def host_of(url):
@@ -102,7 +102,7 @@ class Finder:
     def _follow(self, url, tried):
         u = urllib.parse.urlsplit(url)
         base = "https://" + u.hostname + (":%d" % u.port if u.port and u.port != 443 else "")
-        return self._context(base, u.path or "/", tried)
+        return self._context(base, dav.unwire(u.path) or "/", tried)
 
     def _well_known(self, base, svc, tried):
         self._allowed(base)
@@ -140,7 +140,7 @@ class Finder:
                 for s in t.strings:
                     s = s.decode()
                     if s.startswith("path="):
-                        path = s[5:]
+                        path = dav.unwire(s[5:])     # a URL path (RFC 6764), as it goes on the wire
         except Exception:  # noqa: BLE001
             pass
         for r in answers:
