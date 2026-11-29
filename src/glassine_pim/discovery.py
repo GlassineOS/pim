@@ -140,7 +140,7 @@ class Finder:
                 for s in t.strings:
                     s = s.decode()
                     if s.startswith("path="):
-                        path = s[5:]
+                        path = dav.unwire(s[5:])     # a URL path (RFC 6764), as it goes on the wire
         except Exception:  # noqa: BLE001
             pass
         for r in answers:
