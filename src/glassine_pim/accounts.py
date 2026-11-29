@@ -16,7 +16,7 @@ import uuid
 
 from gi.repository import GLib
 
-from . import bus, ical, paths, secrets
+from . import bus, dav, ical, paths, secrets
 from .netwatch import NetWatch
 from .store.manager import CALENDAR, CONTACTS, KINDS
 from .sync import resolve
@@ -67,11 +67,12 @@ class StoreClient:
         self.auth = "Basic " + base64.b64encode(("%s:%s" % (user, store.passwords[user])).encode()).decode()
 
     def request(self, method, href, body=None, headers=None):
+        """``href`` decoded, as pim keeps it (encoded here for the wire)."""
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         h = {"Authorization": self.auth}
         h.update(headers or {})
         try:
-            c.request(method, href, body=body.encode() if isinstance(body, str) else body, headers=h)
+            c.request(method, dav.wire(href), body=body.encode() if isinstance(body, str) else body, headers=h)
             r = c.getresponse()
             return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
         finally:
@@ -424,6 +425,8 @@ class Accounts:
             elif outcome == "certificate":
                 a["sticky"] = "certificate"
         a["last"] = last
+        if outcome != "ok":
+            log("account %s: sync ended %s%s" % (aid, outcome, ": " + r["detail"] if r.get("detail") else ""))
         self.save()
         self.status_changed(aid)
         if aid in self.rerun:

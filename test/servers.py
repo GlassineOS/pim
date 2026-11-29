@@ -185,6 +185,7 @@ class Front:
         self.app_passwords = {}  # app password -> user
         self.revoked = []
         self.requests = []
+        self.fail = set()        # paths whose PROPFIND fails (500, not a DAV answer)
         self.cert = cert
         self._serve()
 
@@ -248,6 +249,8 @@ class Front:
     def handle(self, method, path, headers, body):
         if self.mode == "portal":
             return 200, {"Content-Type": "text/html"}, b"<html><body>Sign in to the network</body></html>"
+        if method == "PROPFIND" and path in self.fail:
+            return 500, {"Content-Type": "text/plain"}, b"broken"
         if self.redirect and path.startswith("/.well-known/"):
             return 301, {"Location": self.redirect}, b""
         if self.mode == "nextcloud":

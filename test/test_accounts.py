@@ -735,3 +735,70 @@ def _secret_items(aid=None):
     items = Secret.password_search_sync(s, {"account": aid} if aid else {}, Secret.SearchFlags.ALL |
                                         Secret.SearchFlags.UNLOCK | Secret.SearchFlags.LOAD_SECRETS, None)
     return sorted(i.get_secret().get_text() for i in items)
+
+
+# server paths with a space, an umlaut and a literal % (sent percent-encoded, as a server does)
+ODD = {"Gemeinsame Kontakte": "Gemeinsame%20Kontakte", "Família Müller": "Fam%C3%ADlia%20M%C3%BCller",
+       "100% Team": "100%25%20Team"}
+
+
+def test_collections_with_spaces_umlauts_and_percent_sync(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    backend.mkaddressbook("alice", ODD["Gemeinsame Kontakte"], "Gemeinsame Kontakte")
+    backend.mkcalendar("alice", ODD["Família Müller"], "Família Müller")
+    backend.mkcalendar("alice", ODD["100% Team"], "100% Team")
+    backend.put("alice", "/alice/%s/c1.vcf" % ODD["Gemeinsame Kontakte"],
+                CARD.format(uid="c1", name="Erika Mustermann", extra=""))
+    backend.put("alice", "/alice/%s/e1.ics" % ODD["Família Müller"], event("e1", "Abendessen"))
+    backend.put("alice", "/alice/%s/t1.ics" % ODD["100% Team"], event("t1", "Retro"))
+    p = pim()
+    t0 = time.time()
+    aid, choose = add_other(p, front)
+    remotes = {c["name"]: c["remote"] for c in choose["collections"]}
+    # pim keeps the decoded href
+    assert remotes["Gemeinsame Kontakte"] == "/alice/Gemeinsame Kontakte/"
+    assert remotes["100% Team"] == "/alice/100% Team/"
+    st = wait_status(p, aid, synced_after(t0))
+    assert st["state"] == "synced"
+    mine = {c["name"]: c for c in p.call("Store", "ListCollections") if c["account"] == aid}
+    # the server's items came in, each counted
+    for name, item in (("Gemeinsame Kontakte", "c1.vcf"), ("Família Müller", "e1.ics"), ("100% Team", "t1.ics")):
+        assert p.get(mine[name]["href"] + item)[0] == 200, name
+    # every request on the wire was percent-encoded once: no raw space or umlaut, no %25 but the name's own
+    paths = [pth for _, pth in front.requests]
+    assert not [x for x in paths if " " in x or not x.isascii()], paths
+    assert not [x for x in paths if "%25" in x and "100%25%20Team" not in x], paths
+    assert not [x for x in paths if "%2520" in x or "%2525" in x], paths
+    # a change made here goes out to each of them
+    t1 = time.time()
+    assert p.put(mine["Gemeinsame Kontakte"]["href"] + "c2.vcf", CARD.format(uid="c2", name="Max", extra=""))[0] == 201
+    assert p.put(mine["100% Team"]["href"] + "t2.ics", event("t2", "Planning"))[0] == 201
+    wait_status(p, aid, lambda st: synced_after(t1)(st) and st["waiting"] == 0)
+    assert any("UID:c2" in t for t in backend.items("alice", "/alice/%s/" % ODD["Gemeinsame Kontakte"]).values())
+    assert any("UID:t2" in t for t in backend.items("alice", "/alice/%s/" % ODD["100% Team"]).values())
+    # and the server's next change comes in on Sync now (the counts run before pimsync)
+    backend.put("alice", "/alice/%s/e2.ics" % ODD["Família Müller"], event("e2", "Kino"))
+    t2 = time.time()
+    p.call("Accounts", "SyncNow", "s", aid)
+    wait_status(p, aid, synced_after(t2))
+    assert p.get(mine["Família Müller"]["href"] + "e2.ics")[0] == 200
+
+
+def test_one_collection_failing_says_which_and_why(pim, backend, certs, made):
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, _ = add_other(p, front)
+    wait_status(p, aid, lambda st: st["state"] == "synced" and st["last_sync"] > 0)
+    front.fail.add("/alice/people/")
+    p.call("Accounts", "SyncNow", "s", aid)
+    st = wait_status(p, aid, lambda st: st["state"] == "unreachable")
+    assert st["words"] == "Can't reach localhost. Trying again later."
+    # the logs name the collection and the reason, never the secret
+    assert "couldn't count addressbook /alice/people/: PROPFIND /alice/people/: 500" in sync_log(p)
+    end = time.monotonic() + 10
+    while "sync ended unreachable: addressbook /alice/people/" not in p.read_log() and time.monotonic() < end:
+        time.sleep(0.2)
+    assert "sync ended unreachable: addressbook /alice/people/: PROPFIND /alice/people/: 500" in p.read_log()
+    assert PW not in sync_log(p) and PW not in p.read_log()

@@ -39,6 +39,24 @@ class Refused(Exception):
     """The server refused the sign-in."""
 
 
+# what may stay as it is in a path on the wire (RFC 3986 pchar and "/"); everything else,
+# a space, a non-ASCII letter and a literal "%" among them, is percent-encoded
+_PATH_SAFE = "/:@!$&'()*+,;=~"
+
+
+def wire(href):
+    """A decoded href (how pim keeps them: in its records, in multistatus() and href_of())
+    as it goes on the wire: percent-encoded once, as UTF-8. Hrefs of plain characters stay as
+    they are."""
+    return urllib.parse.quote(href, safe=_PATH_SAFE)
+
+
+def unwire(path):
+    """A path from the wire (from pimsync, a Location, an address typed with %20) as pim keeps
+    it. Never for an href pim already keeps: a literal "%" in a name would change."""
+    return urllib.parse.unquote(path)
+
+
 def fingerprint(der):
     h = hashlib.sha256(der).hexdigest().upper()
     return ":".join(h[i:i + 2] for i in range(0, len(h), 2))
@@ -92,7 +110,8 @@ class Connection:
         self.conn = c
 
     def request(self, method, path, body=None, headers=None, auth=True):
-        """(status, headers dict lower-cased, body bytes)."""
+        """(status, headers dict lower-cased, body bytes). ``path`` is as it goes on the wire
+        (wire() of a decoded href, or a path pimsync sent), never encoded again here."""
         h = {"Host": self.host if self.port == 443 else "%s:%d" % (self.host, self.port),
              "User-Agent": "GlassineOS-pim"}
         if auth and self.auth:
@@ -129,7 +148,7 @@ def multistatus(body):
         raise Unreachable("not a calendar server's answer")
     out = {}
     for resp in root.findall("d:response", NS):
-        href = urllib.parse.unquote(resp.findtext("d:href", "", NS))
+        href = unwire(resp.findtext("d:href", "", NS).strip())
         props = {}
         for ps in resp.findall("d:propstat", NS):
             if "200" not in (ps.findtext("d:status", "", NS) or ""):
@@ -142,9 +161,10 @@ def multistatus(body):
 
 
 def propfind(conn, path, props, depth="0"):
+    """PROPFIND of a decoded href (encoded here for the wire)."""
     body = ('<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="%s" xmlns:a="%s" '
             'xmlns:i="%s"><d:prop>%s</d:prop></d:propfind>' % (NS["c"], NS["a"], NS["i"], "".join(props)))
-    st, h, b = conn.request("PROPFIND", path, body, {"Depth": depth, "Content-Type": "application/xml; charset=utf-8"})
+    st, h, b = conn.request("PROPFIND", wire(path), body, {"Depth": depth, "Content-Type": "application/xml; charset=utf-8"})
     if st == 401:
         raise Refused()
     if st != 207:
@@ -156,7 +176,7 @@ def href_of(el):
     if el is None:
         return None
     h = el.find("d:href", NS)
-    return urllib.parse.unquote(h.text.strip()) if h is not None and h.text else None
+    return unwire(h.text.strip()) if h is not None and h.text else None
 
 
 def collection_info(href, props):
