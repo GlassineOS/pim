@@ -127,6 +127,25 @@ def test_other_clients_are_refused_every_change_and_list_and_may_read(settings_a
                                          None).unpack()[0]
 
 
+def test_every_client_picks_the_defaults(settings_at):
+    """An app's own setting picks where its new items go (FR-011; planner spec 002 FR-002)."""
+    p, _ = settings_at()
+    got = p.subscribe("Store", "DefaultsChanged")
+    st, _, _ = p.store("MKCALENDAR", "/me/work/")
+    assert st == 201
+    p.call("Store", "SetDefault", "ss", "todo", "/me/work/")
+    assert p.call("Store", "GetDefaults")["todo"] == "/me/work/"
+    assert p.pump(5, until=lambda: any(d[0]["todo"] == "/me/work/" for d in got)), got
+    for kind, href in (("event", "/me/contacts/"), ("meeting", "/me/calendar/"), ("todo", "/me/none/")):
+        try:
+            p.call("Store", "SetDefault", "ss", kind, href)
+            err = "ok"
+        except GLib.Error as e:
+            err = Gio.DBusError.get_remote_error(e)
+        assert err == "org.glassine.Pim1.Error.Invalid", (kind, href)
+    assert p.call("Store", "GetDefaults")["todo"] == "/me/work/"
+
+
 def test_settings_may_change(settings_at):
     p, prog = settings_at()
     out = run([prog] + [as_arg(*c) for c in CHANGES], p)

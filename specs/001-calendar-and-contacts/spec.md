@@ -145,7 +145,9 @@ reach the other person's store, even on the same device.
   removed.
 - **FR-011**: Each kind of item (event, to-do, journal entry, contact) has one default
   collection; at first it is the on-this-device one. The person changes it in the connection
-  flow (FR-035) or on an account's page. A default must accept its kind.
+  flow (FR-035), on an account's page, or in the settings of an app that makes that kind of
+  item (the planner's "New entries go to", planner spec 002 FR-002); every client may set it.
+  A default must accept its kind and be writable.
 - **FR-012**: A collection that is read-only on its server is read-only in the store; the
   store refuses changes to it, so clients show it as read-only.
 - **FR-013**: The desktop's calendar layer (decision 0017's EDS) gets one source for each

@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from gi.repository import Gio, GLib
+
 from conftest import Person
 from servers import Certs, Front, Radicale, free_port
 
@@ -508,6 +510,12 @@ def test_read_only_on_the_server_is_read_only_here(pim, backend, certs, made):
     assert shared["read_only"] is True
     assert p.get(shared["href"] + "s1.ics")[0] == 200          # the sync wrote it
     assert p.put(shared["href"] + "mine.ics", event("mine", "Mine"))[0] == 403   # apps can't
+    try:                                                         # nor make it a default
+        p.call("Store", "SetDefault", "ss", "event", shared["href"])
+        refused = None
+    except GLib.Error as e:
+        refused = Gio.DBusError.get_remote_error(e)
+    assert refused == "org.glassine.Pim1.Error.Invalid"
 
 
 def test_back_after_the_browser_sign_in_keeps_the_app_password(pim, backend, certs, made):
