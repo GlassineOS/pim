@@ -580,6 +580,28 @@ def test_server_refuses_a_large_entry(pim, certs, made):
     assert p.get(work["href"] + "big.ics")[0] == 200
 
 
+def test_item_too_large_for_the_store_is_refused_at_once(pim, backend, certs, made):
+    backend.request("PUT", "/alice/people/big.vcf", CARD.format(uid="big", name="Large Photo",
+                    extra="X-PHOTO:" + "A" * 9000 + "\r\n"), {"Content-Type": "text/vcard"}, user="alice")
+    backend.request("PUT", "/alice/people/ok.vcf", CARD.format(uid="ok", name="Small", extra=""),
+                    {"Content-Type": "text/vcard"}, user="alice")
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim(GLASSINE_PIM_MAX_ITEM="4000")
+    aid, _ = add_other(p, front)
+    st = wait_status(p, aid, lambda st: st["state"] == "not-kept")
+    assert st["words"] == "1 entry wasn't accepted: too large"
+    r = p.call("Accounts", "ListRefused", "s", aid)
+    assert (r[0]["title"], r[0]["uid"], r[0]["reason"]) == ("Large Photo", "big", "too-large")
+    # the rest synced, the large one is still on the server, and the next sync says the same
+    people = next(c for c in p.call("Store", "ListCollections") if c["account"] == aid and c["name"] == "People")
+    assert people["count"] == 1
+    t = time.time()
+    p.call("Accounts", "SyncNow", "s", aid)
+    wait_status(p, aid, lambda st: st["state"] == "not-kept" and st["last_sync"] >= t)
+    assert backend.request("GET", "/alice/people/big.vcf", user="alice")[0] == 200
+
+
 def test_server_that_drops_app_data(pim, backend, certs, made):
     front = Front(backend, certs, mode="strip")
     made.append(front)
