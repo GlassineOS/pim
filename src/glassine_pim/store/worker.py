@@ -26,6 +26,8 @@ import radicale.log
 from .. import ical, paths
 from . import radicale_glue
 
+# the largest item the store keeps, in bytes (Radicale's own limit)
+MAX_ITEM = int(paths.seconds("MAX_ITEM", 10000000))
 WRITES = {"PUT", "DELETE", "MOVE", "PROPPATCH", "MKCOL", "MKCALENDAR"}
 
 DEFAULTS = {
@@ -104,6 +106,16 @@ class Middleware:
         note = kind = None
         if method == "PUT":
             n = int(environ.get("CONTENT_LENGTH") or 0)
+            if n > MAX_ITEM:
+                # refused unread: checking a very large item takes longer than a client waits, and
+                # every other request waits with it
+                while n > 0:
+                    got = environ["wsgi.input"].read(min(n, 1 << 16))
+                    if not got:
+                        break
+                    n -= len(got)
+                start_response("413 Content Too Large", [("Content-Type", "text/plain")])
+                return [b"The item is too large.\n"]
             body = environ["wsgi.input"].read(n) if n else b""
             text = body.decode("utf-8", "replace")
             try:

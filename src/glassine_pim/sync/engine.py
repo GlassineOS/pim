@@ -103,6 +103,14 @@ class Run:
                 self._progress()
 
     def observe_local(self, method, path, st, h, req, resp):
+        if method == "PUT" and st == 413:
+            # too large for the store: it stays on the server, and the account says so
+            local = dav.unwire(path)
+            link = next((l for l in self.a["links"] if local.startswith(l["local"])), None)
+            href = (link["remote"] if link else "") + local.rsplit("/", 1)[-1]
+            with self.lock:
+                self.refused[href] = {"href": href, "reason": "too-large", "uid": _uid(req), "title": _title_head(req)}
+            return
         if method in ("PUT", "DELETE") and 200 <= st < 300:
             with self.lock:
                 self._progress()
@@ -175,6 +183,11 @@ class Run:
                 return dict(result, outcome="sign-in" if self.signin else "certificate")
             conf = self._config(links, empties)
             out, code = self._pimsync(conf, "sync")
+            if self._unexplained(out) and not (self.signin or self.certificate or self.unreachable):
+                # an operation failed for no reason either side gave (a timeout): once more. pimsync
+                # compares both sides again, so what went through isn't sent twice
+                out, code = self._pimsync(conf, "sync")
+            unexplained = self._unexplained(out)
             conflicts = 0
             m = re.findall(r"(\d+) conflicts detected", out)
             if m:
@@ -192,7 +205,7 @@ class Run:
         finally:
             local_fw.close()
             remote_fw.close()
-        if links and code != 0 and not (self.refused or self.signin or self.certificate or self.unreachable):
+        if links and code != 0 and (unexplained or not self.refused) and not (self.signin or self.certificate or self.unreachable):
             result["outcome"] = "error"
             result["detail"] = "the sync engine stopped (%d)" % code
         if self.signin:
@@ -203,6 +216,12 @@ class Run:
             result["outcome"] = "unreachable"
             result["detail"] = self.unreachable
         return result
+
+    def _unexplained(self, out):
+        """How many operations of a pimsync run failed beyond the items a side refused."""
+        n = sum(int(x) for x in re.findall(r"(\d+) sync operations failed", out))
+        with self.lock:
+            return max(0, n - len(self.refused))
 
     def _count(self, conn, href):
         ms = dav.propfind(conn, href, ["<d:getetag/>"], "1")
@@ -366,6 +385,20 @@ def _title(req):
     except ValueError:
         return ""
     return ""
+
+
+def _line(req, name):
+    """A property's text from the first lines only: the item may be too large to parse."""
+    m = re.search(rb"(?mi)^%s(?:;[^:\r\n]*)?:([^\r\n]*)" % name, (req or b"")[:65536])
+    return m.group(1).decode("utf-8", "replace") if m else ""
+
+
+def _uid(req):
+    return _line(req, b"UID")
+
+
+def _title_head(req):
+    return _line(req, b"SUMMARY") or _line(req, b"FN")
 
 
 def _q(s):
