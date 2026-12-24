@@ -69,7 +69,10 @@ the server refused, with why, become the account's status.
   whole item (the times each side recorded, then the item's own `LAST-MODIFIED`, `DTSTAMP`
   or `REV`; a tie goes to this device). The other is kept for 30 days as a replaced version
   (`$XDG_DATA_HOME/glassine-pim/versions/`), which Settings can bring back. A changed
-  collection property (a name, a colour) takes the server's.
+  collection property (a name, a colour) takes the server's. A version brought back
+  while a sync of that account is running waits until the sync is over, then is written
+  and goes out in the next one, so the running sync can't put the version it had read
+  back over it.
 - **Emptied collections:** a collection emptied here empties the server's only when the
   waiting list shows the person deleted its entries; one emptied on the server is emptied
   here after its items were kept as replaced versions.

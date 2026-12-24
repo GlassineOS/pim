@@ -5,6 +5,7 @@ FR-020-FR-060)."""
 import os
 import shutil
 import tempfile
+import threading
 import time
 
 import pytest
@@ -405,6 +406,65 @@ def test_conflict_server_wins_when_it_changed_later(pim, backend, certs, made):
     assert "SUMMARY:On the server" in backend.get("alice", "/alice/work/c.ics")[2].decode()
     kept = p.call("Accounts", "ListReplaced", "s", aid)
     assert len(kept) == 1 and kept[0]["side"] == "device" and "On the device" in kept[0]["text"]
+
+
+def test_restore_during_a_running_sync_waits_for_it_and_survives(pim, backend, certs, made):
+    """Issue #8: a restore made while a sync is running is written after that sync, so the
+    running sync cannot put the version it read back over the restored one."""
+    front = Front(backend, certs)
+    made.append(front)
+    p = pim()
+    aid, work = _linked(p, front, backend, ("c", "First"))
+    p.call("Accounts", "SetPaused", "sb", aid, True)
+    backend.put("alice", "/alice/work/c.ics", event("c", "On the server", "20261102T000000Z"))
+    time.sleep(1.1)
+    assert p.put(work["href"] + "c.ics", event("c", "On the device", "20261103T000000Z"))[0] in (201, 204)
+    t = time.time()
+    p.call("Accounts", "SetPaused", "sb", aid, False)
+    wait_status(p, aid, synced_after(t))
+    kept = p.call("Accounts", "ListReplaced", "s", aid)
+    assert len(kept) == 1 and kept[0]["side"] == "server" and "On the server" in kept[0]["text"]
+    # a sync that stays running: the front holds every request until the gate opens
+    gate = threading.Event()
+    front.hold = gate
+    errors = []
+    th = None
+    try:
+        p.call("Accounts", "SyncNow", "s", aid)
+        end = time.monotonic() + 20
+        while not front.held and time.monotonic() < end:
+            time.sleep(0.05)
+        assert front.held, p.read_log()[-2000:]
+        assert p.call("Accounts", "GetAccount", "s", aid)["status"]["state"] == "syncing"
+
+        def restore():
+            try:
+                p.call("Accounts", "RestoreReplaced", "ss", aid, kept[0]["id"])
+            except Exception as e:  # noqa: BLE001 -- asserted below
+                errors.append(e)
+
+        th = threading.Thread(target=restore, daemon=True)
+        th.start()
+        time.sleep(1)   # an unqueued restore would have written by now
+        assert th.is_alive()
+        assert "SUMMARY:On the device" in p.get(work["href"] + "c.ics")[2].decode()
+        assert len(p.call("Accounts", "ListReplaced", "s", aid)) == 1
+    finally:
+        gate.set()
+        front.hold = None
+    th.join(30)
+    assert not th.is_alive() and not errors, errors
+    # and the restored version is the item again, here and on the server, with no new
+    # "changed in two places" version kept from the sync it waited behind
+    assert "SUMMARY:On the server" in p.get(work["href"] + "c.ics")[2].decode()
+    wait_status(p, aid, lambda st: st["waiting"] == 0 and st["state"] == "synced", 30)
+    end = time.monotonic() + 20
+    while "On the server" not in backend.get("alice", "/alice/work/c.ics")[2].decode() and time.monotonic() < end:
+        time.sleep(0.2)
+    assert "SUMMARY:On the server" in backend.get("alice", "/alice/work/c.ics")[2].decode()
+    kept = p.call("Accounts", "ListReplaced", "s", aid)
+    assert len(kept) == 1 and kept[0]["reason"] == "replaced by a restore" \
+        and "On the device" in kept[0]["text"], kept
 
 
 def test_edit_beats_delete_both_ways(pim, backend, certs, made):

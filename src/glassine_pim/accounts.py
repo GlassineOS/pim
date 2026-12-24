@@ -111,6 +111,8 @@ class Accounts:
         self.data = paths.read_json(self.path, {"order": [], "accounts": {}})
         self.running = {}       # id -> engine process
         self.rerun = set()
+        self.restoring = set()  # ids a restore is writing to the store for, now
+        self.pending_restores = {}   # id -> [(version path, done)]: restores queued behind a sync
         self.progress = {}      # id -> (done, total)
         self.timers = {}        # id -> (source id, deadline)
         self.periodic = {}      # id -> source id
@@ -310,6 +312,12 @@ class Accounts:
         if aid in self.running:
             self.rerun.add(aid)
             return
+        if aid in self.restoring or self.pending_restores.get(aid):
+            # a restore is putting its version into the store: sync after it, not during.
+            # A sync that reads the item in between would undo the restore by putting back
+            # the version it read on its side (issue #8, as a restore during a sync is undone).
+            self.rerun.add(aid)
+            return
         if not self.can_sync(aid):
             if aid in self.data["accounts"] and not self.net.online:
                 self.status_changed(aid)
@@ -399,6 +407,7 @@ class Accounts:
     def _finished(self, aid, r, started, journal_before):
         a = self.data["accounts"].get(aid)
         if a is None:
+            self._fail_restores(aid)
             return
         outcome = r.get("outcome", "error")
         last = {"outcome": outcome, "time": time.time()}
@@ -429,6 +438,13 @@ class Accounts:
             log("account %s: sync ended %s%s" % (aid, outcome, ": " + r["detail"] if r.get("detail") else ""))
         self.save()
         self.status_changed(aid)
+        if self._start_next_restore(aid):
+            # a restore queued behind this sync runs now. A sync asked for during it stays
+            # marked in rerun for the restore's end; the periodic timer is kept as below.
+            self._schedule_periodic(aid, RETRY if outcome in ("unreachable", "error") else None)
+            if self.journal(aid) and outcome == "ok":
+                self.schedule_local(aid)
+            return
         if aid in self.rerun:
             self.rerun.discard(aid)
             GLib.idle_add(lambda: (self.sync(aid), False)[1])
@@ -678,6 +694,7 @@ class Accounts:
             t = self.periodic.pop(aid, None)
             if t:
                 GLib.source_remove(t)
+            self._fail_restores(aid)
             self.data["accounts"].pop(aid, None)
             self.data["order"] = [x for x in self.data["order"] if x != aid]
             self.save()
@@ -760,15 +777,31 @@ class Accounts:
 
     def restore(self, aid, vid, done):
         """Bring back a replaced version (FR-044): it becomes the item again, and the version it
-        replaces is kept in its turn. It goes out as a local change."""
+        replaces is kept in its turn. It goes out as a local change.
+
+        While a sync of this account is running the restore waits behind it (and behind a
+        restore already writing): the running sync read the item before the restore, and left
+        to itself it would put the version it read back over the restored one -- seen as a
+        change in two places, settled by the items' own times, so the restored version lost
+        (issue #8). Queued, it is written after that sync is over and goes out in the next."""
         self.get(aid)
         path = os.path.join(self.versions_dir(aid), os.path.basename(vid) + ".json")
-        rec = paths.read_json(path, None)
-        if rec is None:
+        if paths.read_json(path, None) is None:
             raise bus.Error("NotFound", "That version isn't kept any more.")
-        typ = "calendar" if "VCALENDAR" in rec["text"] else "addressbook"
+        if aid in self.running or aid in self.restoring or self.pending_restores.get(aid):
+            self.pending_restores.setdefault(aid, []).append((path, done))
+            return
+        self._start_restore(aid, path, done)
+
+    def _start_restore(self, aid, path, done):
+        """Write one version back into the store (in a store job); ``done(err)`` on the main loop."""
+        self.restoring.add(aid)
 
         def job():
+            rec = paths.read_json(path, None)
+            if rec is None:
+                raise bus.Error("NotFound", "That version isn't kept any more.")
+            typ = "calendar" if "VCALENDAR" in rec["text"] else "addressbook"
             sc = StoreClient(self.store, "me")
             href, current = _find_uid(sc, rec["collection"], rec["uid"], typ)
             if href is None:
@@ -779,10 +812,49 @@ class Accounts:
                                                              else "text/vcard"})
             if st not in (201, 204):
                 raise RuntimeError("the store didn't take it (%d)" % st)
-            os.unlink(path)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
             return href
 
-        self.d.run_store_job(job, lambda res, err: done(err))
+        self.d.run_store_job(job, lambda res, err: self._restore_done(aid, done, err))
+
+    def _start_next_restore(self, aid):
+        """Start the oldest restore queued for this account, if none is writing. True if one started."""
+        if aid in self.restoring or aid not in self.data["accounts"]:
+            return False
+        q = self.pending_restores.get(aid)
+        if not q:
+            return False
+        path, done = q.pop(0)
+        if not q:
+            self.pending_restores.pop(aid, None)
+        self._start_restore(aid, path, done)
+        return True
+
+    def _restore_done(self, aid, done, err):
+        self.restoring.discard(aid)
+        try:
+            done(err)
+        finally:
+            # even if answering that call failed, the queue behind it still moves
+            if aid not in self.data["accounts"]:
+                self._fail_restores(aid)
+            elif self._start_next_restore(aid):
+                pass
+            elif aid in self.rerun:
+                # a sync was asked for while the restore was writing: now, after it
+                self.rerun.discard(aid)
+                GLib.idle_add(lambda: (self.sync(aid), False)[1])
+
+    def _fail_restores(self, aid):
+        """Restores still queued for an account that is gone: answer them, don't leave them hanging."""
+        for _path, done in self.pending_restores.pop(aid, []):
+            try:
+                done(bus.Error("NotFound", "There's no such account."))
+            except Exception:  # noqa: BLE001 -- answering the next one matters more
+                pass
 
     def list_refused(self, aid):
         out = []
