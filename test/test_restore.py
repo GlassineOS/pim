@@ -27,10 +27,13 @@ class FakeStore:
     """The store manager, as far as these paths use it."""
 
     def meta(self):
-        return {"collections": {}}
+        return {"collections": {}, "defaults": {}}
 
     def save_meta(self, meta):
         pass
+
+    def defaults(self):
+        return {}
 
     def collections_changed(self):
         pass
@@ -41,11 +44,16 @@ class FakeClient:
 
     items = {}
     puts = []
+    deletes = []
 
     def __init__(self, store, user="me"):
         pass
 
     def request(self, method, href, body=None, headers=None):
+        if method == "DELETE":
+            FakeClient.items.pop(href, None)
+            FakeClient.deletes.append(href)
+            return 204, {}, b""
         assert method == "PUT", method
         FakeClient.items[href] = body
         FakeClient.puts.append((href, body))
@@ -58,6 +66,7 @@ class FakeDaemon:
     def __init__(self):
         self.jobs = []
         self.deferred = False
+        self.modules = []
 
     def run_store_job(self, job, after):
         if self.deferred:
@@ -81,6 +90,16 @@ class FakeDaemon:
         pass
 
 
+class FakeProc:
+    """A running sync's process, as far as remove() uses it."""
+
+    def __init__(self):
+        self.terminated = False
+
+    def terminate(self):
+        self.terminated = True
+
+
 class FakeNet:
     online = True
 
@@ -99,6 +118,8 @@ def make_accounts(tmp_path, monkeypatch):
     a.rerun = set()
     a.restoring = set()
     a.pending_restores = {}
+    a.removing = set()
+    a.removal_after_restore = {}
     a.timers = {}
     a.periodic = {}
     a.progress = {}
@@ -107,6 +128,8 @@ def make_accounts(tmp_path, monkeypatch):
     a.net = FakeNet()
     FakeClient.items = {HREF: CURRENT}
     FakeClient.puts = []
+    FakeClient.deletes = []
+    monkeypatch.setattr(accounts_mod.secrets, "clear", lambda *args: None)
     monkeypatch.setattr(accounts_mod, "StoreClient", FakeClient)
     monkeypatch.setattr(accounts_mod, "_find_uid",
                         lambda sc, coll, uid, typ: (coll + "c.ics", FakeClient.items.get(coll + "c.ics")))
@@ -169,3 +192,83 @@ def test_restore_queued_then_account_gone_is_answered(tmp_path, monkeypatch):
     assert FakeClient.puts == [] and len(done) == 1
     assert isinstance(done[0], bus.Error) and done[0].code == "NotFound"
     assert a.pending_restores == {}
+
+
+def test_remove_answers_a_queued_restore_before_the_ended_sync_can_start_it(tmp_path, monkeypatch):
+    """The reviewer's interleave: remove() terminates the sync, and that sync's _finished runs
+    before the removal job's after(). The queued restore is answered at remove() itself, so
+    _finished finds nothing to promote into a PUT racing the collection DELETE."""
+    a = make_accounts(tmp_path, monkeypatch)
+    a.data["accounts"]["a1"]["links"] = [{"local": "/me/work/"}]
+    a.d.deferred = True                        # the removal's DELETE job waits to be run by hand
+    vid = kept_version(a)
+    a.running["a1"] = FakeProc()               # a sync of this account is running
+    done = []
+    a.restore("a1", vid, done.append)
+    assert a.pending_restores["a1"]
+    removed = []
+    a.remove("a1", False, removed.append)      # terminates the sync, submits the DELETE job
+    assert len(done) == 1 and isinstance(done[0], bus.Error) and done[0].code == "NotFound"
+    assert a.pending_restores == {} and FakeClient.puts == [] and FakeClient.deletes == []
+    a.running.pop("a1")
+    a._finished("a1", {"outcome": "ok"}, 0, {})   # the terminated sync ends, before after()
+    assert FakeClient.puts == [] and a.restoring == set()
+    a.d.run_deferred()                         # now the removal's own job and after()
+    assert FakeClient.deletes == ["/me/work/"] and removed == [None]
+    assert "a1" not in a.data["accounts"] and a.removing == set()
+
+
+def test_remove_waits_for_a_restore_already_writing(tmp_path, monkeypatch):
+    """A restore already in flight when remove() is called: its PUT lands first, and only then
+    does the removal's DELETE job start -- the two store threads never race."""
+    a = make_accounts(tmp_path, monkeypatch)
+    a.data["accounts"]["a1"]["links"] = [{"local": "/me/work/"}]
+    a.d.deferred = True                        # store jobs run only when run_deferred() asks
+    vid = kept_version(a)
+    done = []
+    a.restore("a1", vid, done.append)          # in flight: its job is the only one queued
+    removed = []
+    a.remove("a1", False, removed.append)
+    assert len(a.d.jobs) == 1 and FakeClient.puts == [] and FakeClient.deletes == []
+    a.d.run_deferred()                         # the restore's PUT lands; the removal starts now
+    assert done == [None] and FakeClient.items[HREF] == KEPT and FakeClient.deletes == []
+    assert len(a.d.jobs) == 1
+    a.d.run_deferred()                         # the removal's DELETEs, then its after()
+    assert FakeClient.deletes == ["/me/work/"] and removed == [None]
+    assert "a1" not in a.data["accounts"]
+
+
+def test_a_restore_calling_back_with_an_error_still_advances_the_queue(tmp_path, monkeypatch):
+    """A restore whose done() raises (its caller is gone): the exception is swallowed and logged
+    by _restore_done, and the restore queued behind it still runs."""
+    a = make_accounts(tmp_path, monkeypatch)
+    a.d.deferred = True
+    first, second = kept_version(a), kept_version(a)
+
+    def gone(err):
+        raise RuntimeError("the caller is gone")
+
+    a.restore("a1", first, gone)               # in flight
+    done = []
+    a.restore("a1", second, done.append)       # queued behind it
+    a.d.run_deferred()                         # first lands; answering it raises; queue moves on
+    assert a.restoring == {"a1"} and done == []
+    a.d.run_deferred()
+    assert done == [None] and FakeClient.items[HREF] == KEPT
+
+
+def test_a_long_queued_restore_is_answered_as_accepted_not_left_to_time_out(tmp_path, monkeypatch):
+    """A restore queued behind a long sync: once it has waited RESTORE_WAIT_ANSWER its caller is
+    answered (accepted) instead of the call being left open past Settings' 120s timeout -- and the
+    restore itself still lands, exactly once, when the sync ends."""
+    a = make_accounts(tmp_path, monkeypatch)
+    vid = kept_version(a)
+    a.running["a1"] = object()
+    done = []
+    a.restore("a1", vid, done.append)
+    entry = a.pending_restores["a1"][0]
+    assert a._answer_queued_restore("a1", entry) is False   # the wait timer fires
+    assert done == [None] and FakeClient.puts == []
+    a.running.pop("a1")
+    a._finished("a1", {"outcome": "ok"}, 0, {})
+    assert FakeClient.items[HREF] == KEPT and done == [None]   # landed, answered once

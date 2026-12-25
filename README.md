@@ -72,7 +72,9 @@ the server refused, with why, become the account's status.
   collection property (a name, a colour) takes the server's. A version brought back
   while a sync of that account is running waits until the sync is over, then is written
   and goes out in the next one, so the running sync can't put the version it had read
-  back over it.
+  back over it. If that sync runs on, the restore's call is answered as accepted once it
+  has waited a while, rather than being left open past its caller's timeout and reported
+  failed while it still lands.
 - **Emptied collections:** a collection emptied here empties the server's only when the
   waiting list shows the person deleted its entries; one emptied on the server is emptied
   here after its items were kept as replaced versions.
