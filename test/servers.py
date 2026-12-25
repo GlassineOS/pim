@@ -185,6 +185,8 @@ class Front:
         self.app_passwords = {}  # app password -> user
         self.revoked = []
         self.requests = []
+        self.hold = None         # an Event: while set here, every request waits on it
+        self.held = 0            # how many requests have reached the hold
         self.fail = set()        # paths whose PROPFIND fails (500, not a DAV answer)
         self.cert = cert
         self._serve()
@@ -247,6 +249,10 @@ class Front:
         raise AssertionError("no login waiting")
 
     def handle(self, method, path, headers, body):
+        ev = self.hold
+        if ev is not None:
+            self.held += 1
+            ev.wait(60)
         if self.mode == "portal":
             return 200, {"Content-Type": "text/html"}, b"<html><body>Sign in to the network</body></html>"
         if method == "PROPFIND" and path in self.fail:
