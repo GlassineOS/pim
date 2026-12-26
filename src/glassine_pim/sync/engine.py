@@ -26,6 +26,7 @@ from . import transport
 PIMSYNC = os.environ.get("GLASSINE_PIM_PIMSYNC", "pimsync")
 RUN_TIMEOUT = paths.seconds("SYNC_TIMEOUT", 1800)
 RESOLVE_TIMEOUT = paths.seconds("RESOLVE_TIMEOUT", 300)
+STOP_GRACE = 2          # a refused sign-in ends the run: what is on its way may finish this long
 
 
 def emit(**kw):
@@ -54,6 +55,7 @@ class Run:
         self.lock = threading.Lock()
         self.signin = False
         self.certificate = False
+        self.proc = None        # the pimsync that is running
         self.unreachable = None
         self.refused = {}       # remote href (decoded, as the links keep it) -> {...}
         self.count_failed = None  # why a collection couldn't be counted
@@ -66,11 +68,21 @@ class Run:
         self.local_sock = os.path.join(self.run_dir, "local-%s.sock" % tag)
         self.remote_sock = os.path.join(self.run_dir, "remote-%s.sock" % tag)
 
+    def _stop_soon(self):
+        """Ends the running pimsync (the lock is held): it asks a server that refuses the sign-in
+        again every second, without end, and nothing more can come of this run."""
+        p, self.proc = self.proc, None
+        if p is not None:
+            t = threading.Timer(STOP_GRACE, p.terminate)
+            t.daemon = True
+            t.start()
+
     # what the transport sees
     def failed(self, e):
         with self.lock:
             if isinstance(e, (dav.Untrusted, dav.CertificateChanged)):
                 self.certificate = True
+                self._stop_soon()
             else:
                 self.unreachable = str(e) or "unreachable"
 
@@ -80,6 +92,7 @@ class Run:
         with self.lock:
             if st == 401:
                 self.signin = True
+                self._stop_soon()
             elif method in ("PROPFIND", "REPORT") and st not in (207, 404) and \
                     "xml" not in h.get("content-type", "").lower():
                 # a captive portal or anything else that isn't a calendar server (a DAV error
@@ -318,6 +331,10 @@ class Run:
         env.pop("http_proxy", None)
         p = subprocess.Popen([PIMSYNC, "-c", conf, "-v", "warn", command], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        with self.lock:
+            self.proc = p
+            if self.signin or self.certificate:
+                self._stop_soon()
         buf = b""
         end = time.monotonic() + timeout
         os.set_blocking(p.stdout.fileno(), True)
@@ -338,6 +355,8 @@ class Run:
         finally:
             timer.cancel()
             p.wait()
+            with self.lock:
+                self.proc = None
             try:
                 p.stdin.close()
             except OSError:
