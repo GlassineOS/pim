@@ -340,6 +340,34 @@ def test_nextcloud_wait_times_out(pim, backend, certs, made):
     assert "20 minutes" in s["words"]
 
 
+def test_password_revoked_during_a_sync_ends_it(pim, backend, certs, made):
+    """pimsync repeats a refused PROPFIND without end: the run stops at the refusal instead."""
+    front = Front(backend, certs)
+    made.append(front)
+    backend.put("alice", "/alice/work/c.ics", event("c", "First"))
+    p = pim()
+    aid, _ = add_other(p, front)
+    wait_status(p, aid, lambda st: st["state"] == "synced" and st["last_sync"] > 0)
+    p.call("Accounts", "SetPaused", "sb", aid, True)
+    backend.put("alice", "/alice/work/c.ics", event("c", "Changed", "20261102T000000Z"))
+    real, refused = front.handle, []
+
+    def handle(method, path, headers, body):
+        r = real(method, path, headers, body)
+        if method == "REPORT":          # the run is past its own look at the server: pimsync is reading
+            backend.set_password("alice", "new-password")
+        if r[0] == 401:
+            refused.append(path)
+        return r
+    front.handle = handle
+    p.call("Accounts", "SetPaused", "sb", aid, False)
+    wait_status(p, aid, lambda st: st["state"] == "sign-in", 20)
+    n = len(refused)
+    assert 1 <= n < 8, refused
+    time.sleep(3)
+    assert len(refused) == n, "still asking after the run ended"
+
+
 def test_conflict_later_wins_and_the_other_is_kept(pim, backend, certs, made):
     front = Front(backend, certs)
     made.append(front)
