@@ -23,6 +23,7 @@ accounts page is GlassineOS/shell spec 014. Built: the store, its EDS sources, t
 |---|---|
 | `glassine-pim` | the account service, one per person's session, on the session bus as `org.glassine.Pim1` (D-Bus activatable). It holds the store's socket and starts the store when the first client connects. |
 | `glassine-pim-store` (`python3 -m glassine_pim.store.worker`) | the store: [Radicale](https://radicale.org) embedded, listening on `127.0.0.1` only, ending itself after 5 minutes without a client |
+| `/usr/libexec/glassine-pim/tools` | the calendar's tools for the assistant (see "Tools"), one run per call |
 | `glassine-pim-sync` (`python3 -m glassine_pim.sync.engine`) | one sync run of one account: [pimsync](https://pimsync.whynothugo.nl) does the syncing; this program reaches the store and the server for it, resolves its conflicts and reports one result |
 
 The store keeps the text a client uploaded, byte for byte: Radicale's own serializer would
@@ -186,6 +187,33 @@ number of entries it would copy), `adding`, and the ends `done`, `exists`, `canc
 echoes a password. Leaving before `done`, or closing Settings, leaves nothing behind, and an
 app password Nextcloud granted is given back. The interface description lists each state's
 fields.
+
+## Tools
+
+The calendar offers two tools to the assistant (tool contract version 1 of
+GlassineOS/assistant, `docs/tools.md`): `make install` puts the declaration
+`org.glassine.Calendar.json` in `/usr/share/glassine/tools/` and the program it names in
+`/usr/libexec/glassine-pim/tools`. The program reads one request on stdin, writes one answer
+and ends. It is a client of the store like any app (`GetAccess`, `ListCollections`,
+`GetDefaults`, then CalDAV).
+
+- `list_events(when)`: the events and the open to-dos due in a day or period, in every
+  calendar, sorted, at most 20 lines and then how many more. "Next appointment" gives the next
+  event. The store picks the objects by time range; repeats, exceptions and time zones are
+  worked out by the program (`agenda.py`), since the store's own `expand` fails on floating
+  repeats and leaves out added dates.
+- `add_event(title, when)`: `prepare` works out the day and time and gives the sentence the
+  person is asked; `run` takes only those resolved values and writes one event to the default
+  event calendar. One hour unless said otherwise, a whole day when only a day is said. No
+  repeating events, and nothing in the past.
+
+Days and times are read in German and English (`when.py`, a pure function of the text and the
+current moment) from the person's own words, and from the model's `when` only if those name no
+day or time; a clock time alone gets its day from the model's `when`, which may know it from
+earlier in the conversation. A part of the day without a clock time ("tonight") is asked about.
+A bare hour is the reading between 08:00 and 20:00 ("um 3" is 15:00, "halb
+acht" 19:30). A weekday is its next occurrence; a date without a year is the next one (asked
+about, one in the last month is this year's). What can't be told is refused with a sentence.
 
 ## Tests
 
