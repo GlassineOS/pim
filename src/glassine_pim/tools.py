@@ -2,12 +2,14 @@
 """The calendar's tools for the assistant (/usr/libexec/glassine-pim/tools): one JSON request on
 stdin, one JSON answer on stdout, and it ends. It is a client of the store like any app: it asks
 org.glassine.Pim1 where the store is and speaks CalDAV to it. Nothing is printed or logged
-besides the answer."""
+besides the answer. What the person is asked is in the device's language, what the model is told in
+English."""
 
 import base64
 import datetime as dt
 import http.client
 import json
+import os
 import re
 import signal
 import sys
@@ -25,6 +27,15 @@ DEADLINE = 13           # seconds; the contract gives 15
 TIMEOUT = 8
 SHOWN = 20
 CALDAV = "urn:ietf:params:xml:ns:caldav"
+
+
+# what the person is asked, by language: with a calendar's name and without, and its parts
+ASKED = {
+    "en": {"add": "Add “%s” on %s", "in": " in “%s”", "span": "%s to %s", "all day": "%s, all day"},
+    "de": {"add": "„%s“ eintragen: %s", "in": ", in „%s“", "span": "%s bis %s", "all day": "%s, ganztägig",
+           "days": ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"),
+           "months": ("Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez.")},
+}
 
 
 class Fail(Exception):
@@ -190,13 +201,22 @@ def _title(args):
     return title
 
 
-def _described(start, end):
+def language():
+    env = next(filter(None, (os.environ.get(k) for k in ("LC_ALL", "LC_MESSAGES", "LANG"))), "")
+    return re.split("[_.@]", env)[0]
+
+
+def _described(start, end, words=ASKED["en"]):
     """An event's days and times in words; ``end`` of whole days is the last one."""
+    def day(d):
+        if "days" not in words:
+            return day_text(d)
+        return "%s, %d. %s %d" % (words["days"][d.weekday()], d.day, words["months"][d.month - 1], d.year)
     if not isinstance(start, dt.datetime):
-        return "%s, all day" % _span(start, end)
-    text = "%s, %s–%s" % (day_text(start), start.strftime("%H:%M"), end.strftime("%H:%M"))
+        return words["all day"] % (day(start) if start == end else words["span"] % (day(start), day(end)))
+    text = "%s, %s–%s" % (day(start), start.strftime("%H:%M"), end.strftime("%H:%M"))
     if end.date() != start.date():
-        text += " (%s)" % day_text(end)
+        text += " (%s)" % day(end)
     return text
 
 
@@ -250,7 +270,8 @@ def prepare_add(args, said, now):
     _, name = _calendar(Store())
     timed = isinstance(start, dt.datetime)
     iso = (lambda d: d.strftime("%Y-%m-%dT%H:%M")) if timed else (lambda d: d.isoformat())
-    summary = "Add “%s” on %s%s" % (title, _described(start, end), " in “%s”" % name if name else "")
+    words = ASKED.get(language(), ASKED["en"])
+    summary = words["add"] % (title, _described(start, end, words)) + (words["in"] % name if name else "")
     return {"ok": True, "summary": summary, "arguments": {"title": title, "when": iso(start), "end": iso(end)}}
 
 
