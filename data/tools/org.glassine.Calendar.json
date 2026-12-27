@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "id": "org.glassine.Calendar",
+  "name": "Calendar",
+  "description": "Shows your events and to-dos and adds new events",
+  "command": ["@LIBEXECDIR@/tools"],
+  "tools": [
+    {
+      "name": "list_events",
+      "title": "Look in the calendar",
+      "description": "Show the calendar entries and due to-dos of a day or period.",
+      "changes": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "when": {"type": "string", "description": "the day or period, in the user's own words"}
+        },
+        "required": ["when"]
+      }
+    },
+    {
+      "name": "add_event",
+      "title": "Add an event",
+      "description": "Add an event to the calendar.",
+      "changes": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string", "description": "what it is"},
+          "when": {"type": "string", "description": "the day and time, in the user's own words"}
+        },
+        "required": ["title", "when"]
+      }
+    }
+  ]
+}
