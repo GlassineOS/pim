@@ -2,12 +2,15 @@
   "version": 1,
   "id": "org.glassine.Calendar",
   "name": "Calendar",
+  "name[de]": "Kalender",
   "description": "Shows your events and to-dos and adds new events",
+  "description[de]": "Zeigt deine Termine und Aufgaben und trägt neue Termine ein",
   "command": ["@LIBEXECDIR@/tools"],
   "tools": [
     {
       "name": "list_events",
       "title": "Look in the calendar",
+      "title[de]": "Im Kalender nachsehen",
       "description": "Show the calendar entries and due to-dos of a day or period.",
       "changes": false,
       "parameters": {
@@ -21,6 +24,7 @@
     {
       "name": "add_event",
       "title": "Add an event",
+      "title[de]": "Termin eintragen",
       "description": "Add an event to the calendar.",
       "changes": true,
       "parameters": {

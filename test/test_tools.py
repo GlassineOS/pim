@@ -266,6 +266,22 @@ def test_add_all_day_and_ranges(person):
     assert out["summary"] == "Add “Run” on Tue 20 Oct 2026, 07:00–07:45"
 
 
+def test_the_person_is_asked_in_the_devices_language(person, monkeypatch):
+    def summary(when):
+        return ask("add_event", "prepare", {"title": "Zahnarzt", "when": when})["summary"]
+    monkeypatch.delenv("LC_ALL", raising=False)
+    monkeypatch.delenv("LC_MESSAGES", raising=False)
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    assert summary("morgen um halb zehn") == "„Zahnarzt“ eintragen: Di, 20. Okt. 2026, 09:30–10:30"
+    assert summary("morgen 22 bis 1 Uhr") == "„Zahnarzt“ eintragen: Di, 20. Okt. 2026, 22:00–01:00 (Mi, 21. Okt. 2026)"
+    assert summary("am Freitag") == "„Zahnarzt“ eintragen: Fr, 23. Okt. 2026, ganztägig"
+    # the model is told the same in English
+    out = ask("add_event", "prepare", {"title": "Zahnarzt", "when": "am Freitag"})
+    assert ask("add_event", "run", out["arguments"])["result"] == "Added “Zahnarzt” on Fri 23 Oct 2026, all day."
+    monkeypatch.setenv("LANG", "fr_FR.UTF-8")
+    assert summary("am Freitag") == "Add “Zahnarzt” on Fri 23 Oct 2026, all day"
+
+
 def test_add_long_title_is_escaped_and_folded(person):
     title = "Essen; mit Ärger, und \\ " + "ü" * 80
     out = add(title, "tomorrow at 12")

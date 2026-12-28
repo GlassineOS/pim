@@ -207,6 +207,9 @@ and ends. It is a client of the store like any app (`GetAccess`, `ListCollection
   event calendar. One hour unless said otherwise, a whole day when only a day is said. No
   repeating events, and nothing in the past.
 
+The person reads the device's language (German, else English): the declaration's `name[de]` and its
+like, and `prepare`'s sentence (`ASKED` in `tools.py`). The model is told everything in English.
+
 Days and times are read in German and English (`when.py`, a pure function of the text and the
 current moment) from the person's own words, and from the model's `when` only if those name no
 day or time; a clock time alone gets its day from the model's `when`, which may know it from
