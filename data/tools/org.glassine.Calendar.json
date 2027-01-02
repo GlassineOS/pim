@@ -34,6 +34,19 @@
           "when": {"type": "string", "description": "the day and time, in the user's own words"}
         },
         "required": ["title", "when"]
+      },
+      "propose": {
+        "kind": "org.glassine.Calendar.Event",
+        "version": 1,
+        "name": "Events",
+        "name[de]": "Termine",
+        "title": "Propose an event",
+        "title[de]": "Termin vorschlagen",
+        "fields": [
+          {"name": "title", "type": "text", "title": "What", "title[de]": "Was", "max": 200, "required": true},
+          {"name": "start", "type": "day-or-moment", "title": "Start", "title[de]": "Beginn", "required": true},
+          {"name": "end", "type": "day-or-moment", "title": "End", "title[de]": "Ende"}
+        ]
       }
     }
   ]

@@ -207,6 +207,20 @@ and ends. It is a client of the store like any app (`GetAccess`, `ListCollection
   event calendar. One hour unless said otherwise, a whole day when only a day is said. No
   repeating events, and nothing in the past.
 
+**Draft, nothing calls it yet:** a linked person can propose an event (GlassineOS/circles,
+`specs/003-proposals`; the calls are in "Proposals from another person" of the tool contract).
+
+- `plan` takes exact days or moments and interprets no words. It gives the sentence the person is
+  asked, and a plan with the title, the time in UTC, and the calendar. In the sentence the title
+  comes last, so nothing in it can pass for the time.
+- `do` writes exactly this plan, once. The event's id comes from the mark, and the event keeps a
+  short hash of the plan (`X-GLASSINE-PLAN`), so a repeated call finds it even if the person has changed
+  it since. If they have deleted it in between, a repeated call adds it again.
+- If the calendar is gone or read-only, the answer is `stale`. If it isn't known whether the event was
+  written, the program ends with status 1 and no answer, and the caller asks again.
+- An event from someone else has `X-GLASSINE-PROPOSED:TRUE`. Nothing reads it yet. Both properties go to
+  the server if the calendar is a synced one.
+
 The person reads the device's language (German, else English): the declaration's `name[de]` and its
 like, and `prepare`'s sentence (`ASKED` in `tools.py`). The model is told everything in English.
 
