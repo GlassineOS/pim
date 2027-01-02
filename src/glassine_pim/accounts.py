@@ -27,6 +27,9 @@ PERIOD = paths.seconds("PERIOD", 15 * 60)               # the server's changes, 
 RETRY = paths.seconds("RETRY", 5 * 60)                  # after "can't reach"
 STATUS_EVERY = paths.seconds("STATUS_EVERY", 5)         # FR-051
 LOCKED_RETRY = paths.seconds("LOCKED_RETRY", 60)        # the secret storage not unlocked yet
+RESTORE_WAIT_ANSWER = 90    # answer a restore queued behind a sync after this long, instead of leaving
+                            # its call open past the caller's timeout (Settings allows its calls 120s):
+                            # answered as accepted by then, it still lands when the sync ends
 
 REASONS = {"too-large": "too large", "storage-full": "the server's storage is full",
            "kind-not-accepted": "this calendar doesn't take this kind of entry",
@@ -111,6 +114,12 @@ class Accounts:
         self.data = paths.read_json(self.path, {"order": [], "accounts": {}})
         self.running = {}       # id -> engine process
         self.rerun = set()
+        self.restoring = set()  # ids a restore is writing to the store for, now
+        self.pending_restores = {}   # id -> [entry]: restores queued behind a sync; an entry is
+                                     # {"path", "done", "answered"} (answered once its caller is told)
+        self.removing = set()   # ids being removed: no restore starts or queues for them
+        self.removal_after_restore = {}   # id -> callable starting its removal job, once a restore
+                                          # already writing has landed (its PUT before the DELETEs)
         self.progress = {}      # id -> (done, total)
         self.timers = {}        # id -> (source id, deadline)
         self.periodic = {}      # id -> source id
@@ -310,6 +319,14 @@ class Accounts:
         if aid in self.running:
             self.rerun.add(aid)
             return
+        if aid in self.removing:
+            return
+        if aid in self.restoring or self.pending_restores.get(aid):
+            # a restore is putting its version into the store: sync after it, not during.
+            # A sync that reads the item in between would undo the restore by putting back
+            # the version it read on its side (issue #8, as a restore during a sync is undone).
+            self.rerun.add(aid)
+            return
         if not self.can_sync(aid):
             if aid in self.data["accounts"] and not self.net.online:
                 self.status_changed(aid)
@@ -399,6 +416,13 @@ class Accounts:
     def _finished(self, aid, r, started, journal_before):
         a = self.data["accounts"].get(aid)
         if a is None:
+            self._fail_restores(aid)
+            return
+        if aid in self.removing:
+            # the account is going away (remove() terminated this sync and is running its job):
+            # start no queued restore -- its PUT would race the removal's DELETEs -- and schedule
+            # nothing for an account that is leaving
+            self._fail_restores(aid)
             return
         outcome = r.get("outcome", "error")
         last = {"outcome": outcome, "time": time.time()}
@@ -429,6 +453,13 @@ class Accounts:
             log("account %s: sync ended %s%s" % (aid, outcome, ": " + r["detail"] if r.get("detail") else ""))
         self.save()
         self.status_changed(aid)
+        if self._start_next_restore(aid):
+            # a restore queued behind this sync runs now. A sync asked for during it stays
+            # marked in rerun for the restore's end; the periodic timer is kept as below.
+            self._schedule_periodic(aid, RETRY if outcome in ("unreachable", "error") else None)
+            if self.journal(aid) and outcome == "ok":
+                self.schedule_local(aid)
+            return
         if aid in self.rerun:
             self.rerun.discard(aid)
             GLib.idle_add(lambda: (self.sync(aid), False)[1])
@@ -642,6 +673,10 @@ class Accounts:
     def remove(self, aid, keep, done):
         """FR-055/FR-056. Never touches the server."""
         a = self.get(aid)
+        self.removing.add(aid)
+        # answered here, on the main loop, not in after(): the terminated sync's _finished can run
+        # before after(), and must find no queued restore to promote into a PUT racing the DELETEs
+        self._fail_restores(aid)
         if aid in self.running:
             self.running[aid].terminate()
         hrefs = [l["local"] for l in a["links"]]
@@ -678,6 +713,9 @@ class Accounts:
             t = self.periodic.pop(aid, None)
             if t:
                 GLib.source_remove(t)
+            self._fail_restores(aid)
+            self.removing.discard(aid)
+            self.removal_after_restore.pop(aid, None)
             self.data["accounts"].pop(aid, None)
             self.data["order"] = [x for x in self.data["order"] if x != aid]
             self.save()
@@ -688,7 +726,15 @@ class Accounts:
             self.list_changed()
             done(err)
 
-        self.d.run_store_job(job, after)
+        def start():
+            self.d.run_store_job(job, after)
+
+        if aid in self.restoring:
+            # a restore is writing now: the removal's DELETEs wait until it has landed, instead
+            # of racing its PUT in another store thread (_restore_done starts this)
+            self.removal_after_restore[aid] = start
+        else:
+            start()
 
     def set_collection(self, aid, remote, on, keep, done):
         """Settings turns one of the account's collections on or off (shell 014 FR-021)."""
@@ -760,15 +806,38 @@ class Accounts:
 
     def restore(self, aid, vid, done):
         """Bring back a replaced version (FR-044): it becomes the item again, and the version it
-        replaces is kept in its turn. It goes out as a local change."""
+        replaces is kept in its turn. It goes out as a local change.
+
+        While a sync of this account is running the restore waits behind it (and behind a
+        restore already writing): the running sync read the item before the restore, and left
+        to itself it would put the version it read back over the restored one -- seen as a
+        change in two places, settled by the items' own times, so the restored version lost
+        (issue #8). Queued, it is written after that sync is over and goes out in the next."""
         self.get(aid)
+        if aid in self.removing:
+            raise bus.Error("NotFound", "There's no such account.")
         path = os.path.join(self.versions_dir(aid), os.path.basename(vid) + ".json")
-        rec = paths.read_json(path, None)
-        if rec is None:
+        if paths.read_json(path, None) is None:
             raise bus.Error("NotFound", "That version isn't kept any more.")
-        typ = "calendar" if "VCALENDAR" in rec["text"] else "addressbook"
+        if aid in self.running or aid in self.restoring or self.pending_restores.get(aid):
+            entry = {"path": path, "done": done, "answered": False}
+            self.pending_restores.setdefault(aid, []).append(entry)
+            # a sync has no known end: if this waits long, answer it as accepted (the version is
+            # queued and will land when the sync ends) rather than leaving the call open past its
+            # caller's timeout, where it would be reported failed and retried -- duplicating it
+            GLib.timeout_add(RESTORE_WAIT_ANSWER * 1000, self._answer_queued_restore, aid, entry)
+            return
+        self._start_restore(aid, path, done)
+
+    def _start_restore(self, aid, path, done):
+        """Write one version back into the store (in a store job); ``done(err)`` on the main loop."""
+        self.restoring.add(aid)
 
         def job():
+            rec = paths.read_json(path, None)
+            if rec is None:
+                raise bus.Error("NotFound", "That version isn't kept any more.")
+            typ = "calendar" if "VCALENDAR" in rec["text"] else "addressbook"
             sc = StoreClient(self.store, "me")
             href, current = _find_uid(sc, rec["collection"], rec["uid"], typ)
             if href is None:
@@ -779,10 +848,76 @@ class Accounts:
                                                              else "text/vcard"})
             if st not in (201, 204):
                 raise RuntimeError("the store didn't take it (%d)" % st)
-            os.unlink(path)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
             return href
 
-        self.d.run_store_job(job, lambda res, err: done(err))
+        self.d.run_store_job(job, lambda res, err: self._restore_done(aid, done, err))
+
+    def _start_next_restore(self, aid):
+        """Start the oldest restore queued for this account, if none is writing. True if one started."""
+        if aid in self.restoring or aid in self.removing or aid not in self.data["accounts"]:
+            return False
+        q = self.pending_restores.get(aid)
+        if not q:
+            return False
+        entry = q.pop(0)
+        if not q:
+            self.pending_restores.pop(aid, None)
+        self._start_restore(aid, entry["path"], lambda err, e=entry: self._answer_restore(e, err))
+        return True
+
+    def _answer_restore(self, entry, err):
+        """Tell a queued restore's caller once. True if this told it. A caller already answered as
+        accepted (below) is not told twice; its later failure is logged instead."""
+        if entry["answered"]:
+            if err:
+                log("a queued restore didn't happen (%s)" % err)
+            return False
+        entry["answered"] = True
+        try:
+            entry["done"](err)
+        except Exception as e:  # noqa: BLE001 -- the queue behind it still moves
+            log("answering a restore to its caller failed (%s)" % e)
+        return True
+
+    def _answer_queued_restore(self, aid, entry):
+        """RESTORE_WAIT_ANSWER after queueing, still queued: answer it as accepted, so its call is
+        not left open past the caller's timeout. The restore itself is untouched: it lands when
+        the sync ahead of it ends and the queue reaches it."""
+        if any(e is entry for e in self.pending_restores.get(aid, [])):
+            self._answer_restore(entry, None)
+        return False
+
+    def _restore_done(self, aid, done, err):
+        self.restoring.discard(aid)
+        try:
+            done(err)
+        except Exception as e:  # noqa: BLE001 -- answering must not stall the queue, a queued
+            # restore or a removal waiting behind this one (it used to escape into the idle callback)
+            log("account %s: answering a restore to its caller failed (%s)" % (aid, e))
+        finally:
+            # even if answering that call failed, whatever waits behind it still moves
+            if aid in self.removing:
+                self._fail_restores(aid)
+                start = self.removal_after_restore.pop(aid, None)
+                if start:
+                    start()
+            elif aid not in self.data["accounts"]:
+                self._fail_restores(aid)
+            elif self._start_next_restore(aid):
+                pass
+            elif aid in self.rerun:
+                # a sync was asked for while the restore was writing: now, after it
+                self.rerun.discard(aid)
+                GLib.idle_add(lambda: (self.sync(aid), False)[1])
+
+    def _fail_restores(self, aid):
+        """Restores still queued for an account that is gone: answer them, don't leave them hanging."""
+        for entry in self.pending_restores.pop(aid, []):
+            self._answer_restore(entry, bus.Error("NotFound", "There's no such account."))
 
     def list_refused(self, aid):
         out = []
