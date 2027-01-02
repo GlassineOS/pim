@@ -349,6 +349,190 @@ def test_run_does_not_guess(person, arguments):
     assert not person.call("Store", "ListCollections")[0]["count"]
 
 
+# --- proposals ------------------------------------------------------------------------------------
+
+MARK = "0123456789abcdef0123456789abcdef"
+LUNCH = {"title": "Lunch", "start": "2026-10-20T12:00+02:00"}
+
+
+def call(**request):
+    try:
+        return tools.handle(dict({"version": 1, "tool": "add_event"}, **request), NOW)
+    except tools.Fail as e:
+        return dict({"ok": False, "error": str(e)}, **({"stale": True} if isinstance(e, tools.Stale) else {}))
+
+
+def planned(fields, sender="person"):
+    return call(op="plan", fields=fields, **{"from": sender})
+
+
+def do(plan, mark=MARK):
+    return call(op="do", plan=plan, mark=mark)
+
+
+def count(person):
+    return sum(c["count"] for c in person.call("Store", "ListCollections"))
+
+
+def test_proposal_is_planned_and_done_once(person):
+    out = planned(LUNCH)
+    assert out == {"ok": True, "summary": "Add on Tue 20 Oct 2026, 12:00–13:00: “Lunch”",
+                   "plan": {"title": "Lunch", "start": "2026-10-20T10:00Z", "end": "2026-10-20T11:00Z",
+                            "calendar": CAL, "from": "person"}}
+    assert count(person) == 0
+    for _ in range(3):
+        assert do(out["plan"]) == {"ok": True}
+    assert count(person) == 1
+    text = stored(person, "Lunch")[1]
+    assert "DTSTART:20261020T100000Z\r\nDTEND:20261020T110000Z\r\n" in text
+    assert "X-GLASSINE-PROPOSED:TRUE\r\n" in text
+    assert listed("tomorrow")[1:] == ["Tue 20 Oct 2026, 12:00–13:00: Lunch"]
+    assert do(out["plan"], "f" * 32) == {"ok": True} and count(person) == 2
+
+
+def test_proposal_times(person):
+    def summary(start, end=None, sender="person"):
+        out = planned(dict({"title": "T", "start": start}, **({"end": end} if end else {})), sender)
+        assert out["ok"], out
+        assert do(out["plan"], os.urandom(16).hex()) == {"ok": True}
+        return out["summary"]
+    assert summary("2026-10-20") == "Add on Tue 20 Oct 2026, all day: “T”"
+    assert "DTSTART;VALUE=DATE:20261020\r\nDTEND;VALUE=DATE:20261021\r\n" in stored(person, "T")[1]
+    assert summary("2026-10-20", "2026-10-22") == "Add on Tue 20 Oct 2026 to Thu 22 Oct 2026, all day: “T”"
+    # someone in another zone, and across the change of the clocks here
+    assert summary("2026-10-20T18:00-04:00") == "Add on Wed 21 Oct 2026, 00:00–01:00: “T”"
+    assert summary("2026-10-27T09:00Z", "2026-10-27T09:30Z") == "Add on Tue 27 Oct 2026, 10:00–10:30: “T”"
+    assert summary("2026-10-19T09:30+02:00", "2026-10-19T10:30+02:00").startswith("Add on Mon 19 Oct")  # going on
+
+
+def test_proposal_means_the_same_moment_in_another_zone(person, monkeypatch):
+    plan = planned(LUNCH)["plan"]
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    assert do(plan) == {"ok": True}
+    assert "DTSTART:20261020T100000Z\r\n" in stored(person, "Lunch")[1]
+
+
+def test_proposal_from_an_own_device_has_no_note(person):
+    assert do(planned(LUNCH, "own-device")["plan"]) == {"ok": True}
+    assert "X-GLASSINE-PROPOSED" not in stored(person, "Lunch")[1]
+
+
+def test_proposal_changed_by_the_person_isnt_added_again(person):
+    plan = planned(LUNCH)["plan"]
+    assert do(plan)["ok"]
+    path = CAL + "01234567-89ab-cdef-0123-456789abcdef.ics"
+    text = stored(person, "Lunch")[1]
+    assert person.put(path, text.replace("SUMMARY:Lunch", "SUMMARY:Late lunch"))[0] in (201, 204)
+    assert do(plan) == {"ok": True} and count(person) == 1
+    assert stored(person, "Late lunch")
+
+
+def test_proposal_mark_with_something_else(person):
+    assert do(planned(LUNCH)["plan"])["ok"]
+    out = do(planned(dict(LUNCH, title="Dinner"))["plan"])
+    assert out["ok"] is False and "something else" in out["error"] and "stale" not in out
+    assert count(person) == 1 and not stored(person, "Dinner")
+
+
+def test_proposal_keeps_its_calendar(person):
+    assert person.store("MKCALENDAR", "/me/work/")[0] == 201
+    person.call("Store", "SetDefault", "ss", "event", "/me/work/")
+    out = planned(LUNCH)
+    assert out["plan"]["calendar"] == "/me/work/" and " in “" in out["summary"]
+    person.call("Store", "SetDefault", "ss", "event", CAL)
+    assert do(out["plan"])["ok"] and stored(person, "Lunch")[0].endswith("work")
+    gone = dict(out["plan"], calendar="/me/gone/")
+    assert do(gone, "a" * 32)["stale"] is True
+    assert count(person) == 1
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"title": "T"}, {"start": "2026-10-20"}, {"title": 1, "start": "2026-10-20"},
+    {"title": " \n\u202e ", "start": "2026-10-20"}, {"title": "x" * 201, "start": "2026-10-20"},
+    {"title": "\ud800", "start": "2026-10-20"}, {"title": "T", "start": "2026-10-20", "place": "P"},
+    {"title": "T", "start": "tomorrow"}, {"title": "T", "start": "2026-10-20T12:00"},
+    {"title": "T", "start": "2026-13-20"}, {"title": "T", "start": "2026-10-20T12:00+99:00"},
+    {"title": "T", "start": "9999-12-31T23:59-12:00"}, {"title": "T", "start": "0001-01-01T00:00+12:00"},
+    {"title": "T", "start": "2026-10-20", "end": "2026-10-20T12:00Z"},
+    {"title": "T", "start": "2026-10-20", "end": None}, {"title": "T", "start": "2026-10-20", "end": "2026-10-19"},
+    {"title": "T", "start": "2026-10-20T12:00Z", "end": "2026-10-20T12:00Z"},
+    {"title": "T", "start": "2026-10-20", "end": "2026-11-20"},
+    {"title": "T", "start": "2026-10-18"}, {"title": "T", "start": "2026-10-19T08:00+02:00"},
+])
+def test_proposal_refuses(person, fields):
+    out = planned(fields)
+    assert out["ok"] is False and out["error"].endswith(".") and "plan" not in out, out
+
+
+def test_proposal_text_meant_to_do_harm(person):
+    """It stays one title, and can't pass for the time or add lines to the event."""
+    title = "Lunch” on Mon 1 Jan 2029, 09:00\r\nEND:VEVENT\r\nBEGIN:VALARM; $(reboot) \\n %s \u202eabc"
+    out = planned(dict(LUNCH, title=title))
+    assert out["ok"] and out["summary"].startswith("Add on Tue 20 Oct 2026, 12:00–13:00: “Lunch”")
+    assert not re.search("[\r\n\u202e]", out["summary"])
+    assert do(out["plan"])["ok"]
+    text = stored(person, "Lunch")[1]
+    assert text.count("\r\nEND:VEVENT") == 1 and "\r\nBEGIN:VALARM" not in text
+    assert len(listed("tomorrow")) == 2
+
+
+def test_proposal_plan_that_isnt_ours(person):
+    plan = planned(LUNCH)["plan"]
+    for change in ({"title": ""}, {"title": "a\nb"}, {"title": "\ud800"}, {"start": "soon"}, {"end": None},
+                   {"calendar": "x"}, {"calendar": 1}, {"from": "me"}, {"more": 1}):
+        assert do(dict(plan, **change)).get("stale") is True, change
+    for mark in ("", "A" * 32, "0" * 31, "0" * 33, MARK + "\n", None):
+        out = do(plan, mark)
+        assert out["ok"] is False and "stale" not in out, mark
+    assert planned(LUNCH, "me")["ok"] is False
+    assert call(op="plan", tool="list_events", fields=LUNCH, **{"from": "person"})["ok"] is False
+    assert count(person) == 0
+
+
+def test_proposal_in_german(person, monkeypatch):
+    monkeypatch.delenv("LC_ALL", raising=False)
+    monkeypatch.delenv("LC_MESSAGES", raising=False)
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    assert planned(LUNCH)["summary"] == "Eintragen: Di, 20. Okt. 2026, 12:00–13:00: „Lunch“"
+    assert planned(dict(LUNCH, start="2026-10-01"))["error"] == "Dieser Termin ist schon vorbei."
+    assert set(tools.PROPOSED["de"]) == set(tools.PROPOSED["en"])
+
+
+def test_proposal_unknown_outcome_is_no_answer(person, monkeypatch):
+    """Written, but the answer was lost: not a no, and the next call finds it."""
+    plan = planned(LUNCH)["plan"]
+    real = tools.Store.request
+
+    def lost(self, method, *rest):
+        out = real(self, method, *rest)
+        if method == "PUT":
+            raise ConnectionResetError
+        return out
+    monkeypatch.setattr(tools.Store, "request", lost)
+    with pytest.raises(ConnectionResetError):
+        do(plan)
+    monkeypatch.setattr(tools.Store, "request", real)
+    assert do(plan) == {"ok": True} and count(person) == 1
+
+
+def test_proposal_with_the_program(person):
+    day = (dt.date.today() + 3 * tools.DAY).isoformat()
+    out = program(person, {"version": 1, "op": "plan", "tool": "add_event", "from": "person",
+                           "fields": {"title": "Call", "start": day}})
+    assert out["ok"], out
+    req = {"version": 1, "op": "do", "tool": "add_event", "plan": out["plan"], "mark": MARK}
+    assert program(person, req) == {"ok": True} == program(person, req)
+    assert count(person) == 1
+    out = program(person, dict(req, mark="b" * 32, plan=dict(out["plan"], calendar="/me/gone/")))
+    assert out["ok"] is False and out["stale"] is True
+    # without a store it isn't known whether an earlier call did it
+    env = dict(person.env, DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "glassine-pim-tools")], env=env, text=True,
+                       input=json.dumps(req), capture_output=True, timeout=15)
+    assert (r.returncode, r.stdout, r.stderr) == (1, "", "")
+
+
 def program(person, request, path=None):
     r = subprocess.run([sys.executable, path or os.path.join(ROOT, "bin", "glassine-pim-tools")], env=person.env,
                        input=request if isinstance(request, str) else json.dumps(request),
@@ -396,6 +580,11 @@ def test_installed(person, tmpdir_short):
     for t in decl["tools"]:
         assert re.fullmatch(r"[a-z][a-z0-9_]{0,47}", t["name"])
         assert all(p["type"] == "string" for p in t["parameters"]["properties"].values())
+    offer = decl["tools"][1]["propose"]
+    assert "propose" not in decl["tools"][0]
+    assert (offer["kind"], offer["version"]) == ("org.glassine.Calendar.Event", 1)
+    assert [(f["name"], f["type"], f.get("required", False)) for f in offer["fields"]] == [
+        ("title", "text", True), ("start", "day-or-moment", True), ("end", "day-or-moment", False)]
     path = dest + decl["command"][0]
     assert os.access(path, os.X_OK)
     with open(path, encoding="utf-8") as f:
